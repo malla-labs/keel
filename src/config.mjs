@@ -21,7 +21,7 @@ export const DEFAULT_CONFIG = {
     files: ['**/*.{test,spec}.*', '**/*Test.{kt,java}', '**/*Tests.swift', '**/test_*.py', '**/*_test.{go,py}'],
     require: 'case',
   },
-  ignore: ['node_modules/**', '**/node_modules/**', 'dist/**', '**/dist/**', 'build/**', '**/build/**', '.keel/**', '**/.nuxt/**', '**/.output/**', '**/.turbo/**', '**/.wrangler/**', 'coverage/**', '**/vendor/**', '**/Pods/**', '.claude/**'],
+  ignore: ['node_modules/**', '**/node_modules/**', 'dist/**', '**/dist/**', 'build/**', '**/build/**', '.keel/**', '**/.nuxt/**', '**/.output/**', '**/.turbo/**', '**/.wrangler/**', 'coverage/**', '**/.DS_Store', '**/vendor/**', '**/Pods/**', '.claude/**'],
   manifests: ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lockb', 'build.gradle', 'build.gradle.kts', 'libs.versions.toml', 'Package.swift', 'Podfile', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'Gemfile', 'composer.json'],
   alwaysInScope: ['docs/**', '.keel/**'],
   gate: 'enforce',
@@ -31,20 +31,52 @@ export const DEFAULT_CONFIG = {
   stacks: [],
 };
 
-/** Finds the project root: the nearest folder above cwd holding .keel/project.json. */
+/**
+ * Finds the project root: the nearest folder above cwd holding .keel/project.json.
+ * The search stops at the top of a git work tree: a worktree without its own .keel/ is not
+ * the project of the checkout that holds it, or every worktree would share one scope and one state.
+ */
 export function findRoot(start = process.cwd()) {
   let dir = path.resolve(start);
   for (;;) {
     if (fs.existsSync(path.join(dir, '.keel', 'project.json'))) return dir;
+    if (fs.existsSync(path.join(dir, '.git'))) return null;
     const up = path.dirname(dir);
     if (up === dir) return null;
     dir = up;
   }
 }
 
+/** The keel project above the git work tree holding `start`, when the search stopped at its top. */
+export function outerRoot(start = process.cwd()) {
+  let dir = path.resolve(start);
+  for (;;) {
+    if (fs.existsSync(path.join(dir, '.git'))) break;
+    const up = path.dirname(dir);
+    if (up === dir) return null;
+    dir = up;
+  }
+  const up = path.dirname(dir);
+  if (up === dir || fs.existsSync(path.join(dir, '.keel', 'project.json'))) return null;
+  // The parent search runs as if from outside this work tree.
+  let d = up;
+  for (;;) {
+    if (fs.existsSync(path.join(d, '.keel', 'project.json'))) return d;
+    const next = path.dirname(d);
+    if (next === d) return null;
+    d = next;
+  }
+}
+
+export function worktreeHint(start = process.cwd()) {
+  const outer = outerRoot(start);
+  if (!outer) return null;
+  return `This git work tree has no .keel/ of its own; the keel project at ${outer} is not used here. Commit .keel/ and keel's docs in that repository, so each worktree and clone gets its own copy.`;
+}
+
 export function loadProject(start) {
   const root = findRoot(start);
-  if (!root) fail('No keel project here.', 'Run `keel init` at the repository root first.');
+  if (!root) fail('No keel project here.', worktreeHint(start) ?? 'Run `keel init` at the repository root first.');
   const raw = readJSON(path.join(root, '.keel', 'project.json'));
   const cfg = { ...DEFAULT_CONFIG, ...raw, tests: { ...DEFAULT_CONFIG.tests, ...(raw.tests || {}) } };
   validateConfig(cfg);

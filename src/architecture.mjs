@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fail, matchesAny, readJSON, writeJSON, writeText } from './util.mjs';
+import { fail, matchesAny, readJSON, splitOutsideBraces, writeJSON, writeText } from './util.mjs';
 import { indexDecisions, loadDecisions } from './decisions.mjs';
 
 // The project's modules: what each one is for, which files it owns, and which other modules it may use.
@@ -35,7 +35,7 @@ export function loadArchitecture(project) {
 
 function list(v) {
   if (v == null || v === true) return [];
-  return (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim()).filter(Boolean);
+  return [].concat(v).flatMap((s) => splitOutsideBraces(String(s))).map((s) => s.trim()).filter(Boolean);
 }
 
 function requireDecision(project, id) {

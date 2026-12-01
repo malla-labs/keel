@@ -68,6 +68,20 @@ function escapeRe(s) {
   return s.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Splits a list of globs on commas, except inside a `{a,b}` brace group, so a brace glob stays one glob. */
+export function splitOutsideBraces(s) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (const c of s) {
+    if (c === '{') depth++;
+    else if (c === '}' && depth) depth--;
+    if (c === ',' && !depth) { out.push(cur); cur = ''; } else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
 export function matchesAny(rel, globs) {
   const p = rel.split(path.sep).join('/');
   return globs.some((g) => globToRegex(g).test(p));

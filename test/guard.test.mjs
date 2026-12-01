@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { decision, keel, project } from './helpers.mjs';
+import { decision, keel, project, write } from './helpers.mjs';
 
 const edit = (dir, rel) => JSON.stringify({ cwd: dir, tool_name: 'Edit', tool_input: { file_path: path.join(dir, rel) } });
 const bash = (dir, command) => JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command } });
@@ -156,4 +156,19 @@ test('text inside quotes and heredocs is never read as a redirect', async () => 
   assert.equal((await keel(dir, ['hook', 'guard'], bash(dir, 'git commit -m "a > b: <x@y.z>"'))).code, 0);
   assert.equal((await keel(dir, ['hook', 'guard'], bash(dir, "echo 'x' > src/payments/p.ts"))).code, 2);
   assert.equal((await keel(dir, ['hook', 'guard'], bash(dir, "cat > src/payments/p.ts <<'EOF'\nconst a = b > c;\nEOF"))).code, 2);
+});
+
+test('a git worktree without its own .keel/ is not the project of the checkout around it', async () => {
+  const dir = await project();
+  const wt = path.join(dir, '.claude/worktrees/feature-x');
+  write(wt, '.git', 'gitdir: ../../../.git/worktrees/feature-x\n');
+  write(wt, 'src/a.ts', 'export const a = 1;\n');
+  const r = await keel(wt, ['progress']);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /no \.keel\/ of its own/);
+  const brief = await keel(wt, ['hook', 'brief'], JSON.stringify({ cwd: wt }));
+  assert.match(brief.out, /Commit \.keel\/ and keel's docs/);
+  // A plain subfolder of the project still finds it.
+  write(dir, 'src/sub/b.ts', '');
+  assert.equal((await keel(path.join(dir, 'src/sub'), ['progress'])).code, 0);
 });
