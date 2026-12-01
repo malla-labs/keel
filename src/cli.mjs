@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { KeelError, fail } from './util.mjs';
-import { findRoot, loadProject } from './config.mjs';
+import { KeelError, fail, splitOutsideBraces } from './util.mjs';
+import { findRoot, loadProject, worktreeHint } from './config.mjs';
 import { acceptDecision, loadDecisions, newDecision, nextId, renumberRecord } from './decisions.mjs';
 import { writeCiWorkflow } from './ci.mjs';
 import { addQuestion, answerQuestion, withdrawQuestion, formatQuestion, loadQuestions, renderOpenQuestions } from './questions.mjs';
@@ -41,7 +41,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel feature add <ID> --title T [--status S] [--files GLOBS] [--risk low|normal|high]
   keel feature check <ID> --add TEXT [--test 'FILE::TEST NAME']   (--test links an existing test, no edit needed)
   keel feature check <ID> --link N --test 'FILE::TEST NAME'
-  keel feature set <ID> [--status S] [--risk R] [--files GLOBS --reason WHY] [--decision IDS] [--remove-check N] [--done-work N]
+  keel feature set <ID> [--status S] [--risk R] [--files GLOBS --reason WHY] [--decision IDS] [--remove-files GLOBS] [--remove-check N] [--done-work N]
   keel feature verified <ID> --command CMD [--evidence TEXT ...]   (record a passing verification; needs a test per check and a clean check)
   keel feature verified <ID> --run [--full]   (keel runs verify.quick|full, lint, types itself and records the result)
   keel feature verified --stale --command CMD | --run   (verify again every feature whose files changed after its verification)
@@ -141,7 +141,7 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           return 0;
         }
         if (sub === 'renumber') {
-          const r = renumberRecord(project, rest[0], [].concat(opts.refs ?? []).flatMap((g) => String(g).split(',')).map((g) => g.trim()).filter(Boolean));
+          const r = renumberRecord(project, rest[0], [].concat(opts.refs ?? []).flatMap((g) => splitOutsideBraces(String(g))).map((g) => g.trim()).filter(Boolean));
           logEvent(project, 'decision.renumber', r);
           renderState(project);
           json(r);
@@ -383,7 +383,12 @@ async function hook(kind, io) {
   // A Bash command may `cd` into a project from elsewhere: look there too.
   const cd = event.tool_name === 'Bash' && /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/.exec(String(event.tool_input?.command ?? ''));
   if (!root && cd) root = findRoot(path.resolve(event.cwd || process.cwd(), cd[1].replace(/^["']|["']$/g, '').replace(/^~(?=\/|$)/, process.env.HOME ?? '~')));
-  if (!root) return 0;
+  if (!root) {
+    // A worktree of a keel project that never committed .keel/: say so once, at the start of the session.
+    const hint = kind === 'brief' && worktreeHint(event.cwd || process.cwd());
+    if (hint) io.out(`keel: ${hint}`);
+    return 0;
+  }
   let project;
   try { project = loadProject(root); } catch (e) { io.err(`keel: ${e.message}`); return 0; }
   if (kind === 'brief') { io.out(brief(project)); return 0; }

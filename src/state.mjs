@@ -118,6 +118,7 @@ export function brief(project) {
     `Progress: ${progress(project).overall}% overall.`,
     architectureLine(project),
     ...heldLine(project, features),
+    ...(cfg.mode === 'full' && !cfg.verify?.quick ? ['Verify: .keel/project.json sets no verify.quick, so `keel verify`, `feature verified --run` and pre-push cannot run tests. Ask the owner to set it (for example "npm test").'] : []),
     scope ? `Scope: ${scope.feature ?? '(deps only)'}${scope.files ? ` — ${scope.files.join(', ')}` : ''}${scope.deps.length ? ` — deps allowed by ${scope.deps.join(', ')}` : ''}.` : 'Scope: none active.',
     'Rules: the owner states a rule → `/keel:decide` before building. Product questions → `/keel:ask`, in its pattern. Tests cite `Covers:`. Done means `keel check` passes.',
   ];

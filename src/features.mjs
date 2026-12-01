@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadDecisions } from './decisions.mjs';
-import { citedDecisions, fail, matchesAny as matchesGlobs, readJSON, today, walk as walkFiles, writeJSON } from './util.mjs';
+import { citedDecisions, fail, splitOutsideBraces, matchesAny as matchesGlobs, readJSON, today, walk as walkFiles, writeJSON } from './util.mjs';
 
 export const STATUSES = ['planned', 'building', 'built', 'mocked', 'dropped'];
 // How much review a feature's changes get: low (correctness), normal (+ rules, quality), high (+ security, regressions).
@@ -102,11 +102,19 @@ export function setFeature(project, id, opts) {
     f.files = [...new Set([...(f.files ?? []), ...added])];
     f.filesAdded = added;
   }
+  if (opts.removeFiles) {
+    const drop = list(opts.removeFiles);
+    const unknown = drop.filter((g) => !(f.files ?? []).includes(g));
+    if (unknown.length) fail(`${id} does not own ${unknown.join(', ')}.`, `Its files: ${(f.files ?? []).join(', ') || 'none'}.`);
+    f.files = f.files.filter((g) => !drop.includes(g));
+  }
   if (opts.decision) for (const d of list(opts.decision)) if (!f.decisions.includes(d)) f.decisions.push(d);
   if (opts.removeCheck) {
     const n = String(opts.removeCheck);
-    if (!f.checks[n]) fail(`${id} has no check #${n}.`);
+    // A link left by a check removed before 0.10.1 has no check: removing the number drops it too.
+    if (!f.checks[n] && !f.links?.[n]) fail(`${id} has no check #${n}.`);
     delete f.checks[n];
+    if (f.links) delete f.links[n];
   }
   if (opts.doneWork != null) {
     const n = Number(opts.doneWork);
@@ -121,8 +129,9 @@ export function setFeature(project, id, opts) {
 
 export function list(v) {
   if (v == null || v === true) return [];
-  return (Array.isArray(v) ? v : String(v).split(',')).map((s) => String(s).trim()).filter(Boolean);
+  return [].concat(v).flatMap((s) => splitOutsideBraces(String(s))).map((s) => s.trim()).filter(Boolean);
 }
+
 
 export function featureProblems(features) {
   const p = [];

@@ -56,13 +56,13 @@ Defined in `hooks/hooks.json`. Each runs `node "${CLAUDE_PLUGIN_ROOT}/bin/keel" 
 
 ## CLI
 
-Run `keel help` for the summary. All commands work from any folder inside the project; they find the nearest `.keel/project.json` above.
+Run `keel help` for the summary. All commands work from any folder inside the project; they find the nearest `.keel/project.json` above. The search stops at the top of a git work tree: a worktree (for example under `.claude/worktrees/`) uses the `.keel/` checked out in it, never the main checkout's, so commit `.keel/` and keel's docs. A worktree with none says so in its session brief, and keel does not act there.
 
 Options take a value as the next argument or with `=` (`--area=S`). A repeated option becomes a list (only `--option` accepts that). Results print as JSON on stdout; errors print `keel: <message>` and a hint on stderr with exit code 1.
 
 ### `keel version` (or `--version`, `-v`)
 
-Prints the installed keel version. The session brief's first line shows it too (`keel 0.10.0 · <project> · …`).
+Prints the installed keel version. The session brief's first line shows it too (`keel 0.10.1 · <project> · …`).
 
 ### `keel rules [rules|questions|briefing]`
 
@@ -112,7 +112,7 @@ Creates `.keel/` and the docs skeleton in the current folder. Never overwrites a
 |---|---|
 | `feature add <ID> --title T [--status S] [--files GLOBS]` | Ids are lowercase words joined by dots (`booking.cancel`). Status: `planned` (default), `building`, `built`, `mocked`, `dropped` |
 | `feature check <ID> --add TEXT` | Adds a numbered check. Numbers are never reused |
-| `feature set <ID> [--status] [--title] [--files --reason] [--decision IDS] [--remove-check N] [--done-work N]` | `--files` and `--decision` add to the lists; adding files to a feature that already has some needs `--reason` and is logged as `feature.files`. `--status built` is refused until every check has a test, the verification is current, and each of the feature's decisions is cited (`Decision: <ID>`) in its code |
+| `feature set <ID> [--status] [--title] [--files --reason] [--remove-files GLOBS] [--decision IDS] [--remove-check N] [--done-work N]` | `--files` and `--decision` add to the lists; `--remove-files` drops globs the feature owns; `--remove-check` drops the check and its test link (and a link whose check is already gone); adding files to a feature that already has some needs `--reason` and is logged as `feature.files`. `--status built` is refused until every check has a test, the verification is current, and each of the feature's decisions is cited (`Decision: <ID>`) in its code |
 | `feature list` / `feature show <ID>` | List, or one feature as JSON |
 
 ### Linking existing tests
@@ -137,7 +137,7 @@ Installs `pre-commit` (`keel hook git pre-commit`: `check --changed`), `commit-m
 
 ### `keel feature verified <ID> --command CMD [--evidence TEXT ...]`
 
-Records that the feature's verification passed: the command, the time, a fingerprint of the contents of the files matching the feature's globs, and any `--evidence` given (what the command alone does not show: a screenshot path, a flow driven in the app). Refused while any check has no test or `keel check` has errors. When the fingerprint no longer matches, the feature shows as `stale`.
+Records that the feature's verification passed: the command, the time, a fingerprint of the contents of the files matching the feature's globs (except the files keel rewrites itself: the state file, `OPEN_QUESTIONS.md`, `ARCHITECTURE.md` and `RESOLUTIONS_*.md`), and any `--evidence` given (what the command alone does not show: a screenshot path, a flow driven in the app). Refused while any check has no test or `keel check` has errors. When the fingerprint no longer matches, the feature shows as `stale`.
 
 `keel feature verified --stale --command CMD` records the verification again for every feature that is stale, after one passing run of the full test command. It prints `verified` and `failed` (each with its problem) and exits 1 when any failed. Use it when a shared file (a server entry point, a config) made several features stale at once.
 
@@ -205,7 +205,7 @@ An open `important` finding blocks `feature set <id> --status built`. `keel prog
 | Command | Effect |
 |---|---|
 | `scope start <FEATURE> [--files GLOBS]` | Locks edits to the feature's globs plus `alwaysInScope` |
-| `scope widen <GLOB> --reason WHY` | Adds a glob, recording the reason |
+| `scope widen <GLOB> --reason WHY` | Adds a glob, recording the reason. Commas separate globs, except inside braces: `src/{a,b}/**` is one glob |
 | `scope deps <DECISION>` | Allows dependency changes, tied to an existing record. Works without a feature scope |
 | `scope clear` / `scope show` | End the scope, or print it |
 

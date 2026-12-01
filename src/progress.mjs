@@ -7,6 +7,7 @@ import { loadQuestions } from './questions.mjs';
 import { indexDecisions, loadDecisions } from './decisions.mjs';
 import { loadScope } from './scope.mjs';
 import { openFindings } from './reviews.mjs';
+import { architecturePath } from './architecture.mjs';
 
 const COVERS_RE = /\bCovers:\s*([^\n*]+)/g;
 const CHECK_REF_RE = /[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*#\d+/g;
@@ -57,11 +58,23 @@ export function fingerprint(project, f) {
   const globs = f.files ?? [];
   if (!globs.length) return null;
   const h = createHash('sha1');
-  for (const rel of walk(project.root, project.cfg.ignore).filter((x) => matchesAny(x, globs))) {
+  const generated = keelWritten(project);
+  for (const rel of walk(project.root, project.cfg.ignore).filter((x) => matchesAny(x, globs) && !generated(x))) {
     h.update(rel + '\0');
     try { h.update(fs.readFileSync(path.join(project.root, rel))); } catch {}
   }
   return h.digest('hex').slice(0, 16);
+}
+
+/**
+ * The files keel itself rewrites (the state, open questions, architecture and resolutions).
+ * They change when a feature is verified or set, so counting them would make a verification stale at once.
+ */
+function keelWritten(project) {
+  const rel = (abs) => path.relative(project.root, abs).split(path.sep).join('/');
+  const fixed = new Set([project.paths.state, project.paths.openQuestions, architecturePath(project)].map(rel));
+  const decisions = rel(project.paths.decisions);
+  return (x) => fixed.has(x) || (path.posix.dirname(x) === decisions && /^RESOLUTIONS_.*\.md$/.test(path.posix.basename(x)));
 }
 
 /**

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decision, keel, productQuestion, project, write } from './helpers.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { decision, keel, productQuestion, project, read, write } from './helpers.mjs';
 
 async function verifiedFeature(dir, id, folder) {
   await keel(dir, ['feature', 'add', id, '--title', `Feature ${id}`, '--status', 'building', '--files', `src/${folder}/**`]);
@@ -114,4 +116,45 @@ test('a superseded decision linked to a feature does not need a citation; its re
   await keel(dir, ['feature', 'verified', 'booking.list', '--command', 'npm test']);
   const r = await keel(dir, ['feature', 'set', 'booking.list', '--status', 'built']);
   assert.equal(r.code, 0, r.err);
+});
+
+test('removing a check drops its test link; a link left without its check is removed by number', async () => {
+  const dir = await project();
+  await verifiedFeature(dir, 'orders.list', 'orders');
+  assert.equal((await keel(dir, ['feature', 'set', 'orders.list', '--remove-check', '1'])).code, 0);
+  assert.equal(JSON.parse(read(dir, '.keel/features.json'))['orders.list'].links?.['1'], undefined);
+
+  // A link a check removed before 0.10.1 left behind.
+  const file = path.join(dir, '.keel/features.json');
+  const features = JSON.parse(fs.readFileSync(file, 'utf8'));
+  features['orders.list'].links = { 7: 'src/orders/a.test.ts' };
+  fs.writeFileSync(file, JSON.stringify(features, null, 2));
+  assert.equal((await keel(dir, ['feature', 'set', 'orders.list', '--remove-check', '7'])).code, 0);
+  assert.deepEqual(JSON.parse(read(dir, '.keel/features.json'))['orders.list'].links, {});
+  assert.match((await keel(dir, ['feature', 'set', 'orders.list', '--remove-check', '7'])).err, /has no check #7/);
+});
+
+test('a verification stays current when keel rewrites its own docs, and --remove-files narrows a feature', async () => {
+  const dir = await project();
+  await keel(dir, ['feature', 'add', 'pay.connect', '--title', 'Pay', '--status', 'building', '--files', 'src/pay/**,docs/**']);
+  await keel(dir, ['feature', 'check', 'pay.connect', '--add', 'It connects the payment account']);
+  write(dir, 'src/pay/a.test.ts', "// Covers: pay.connect#1\ntest('one', () => {});\n");
+  assert.equal((await keel(dir, ['feature', 'verified', 'pay.connect', '--command', 'npm test'])).code, 0);
+  assert.equal((await keel(dir, productQuestion)).code, 0);
+  const set = await keel(dir, ['feature', 'set', 'pay.connect', '--status', 'built']);
+  assert.equal(set.code, 0, set.err);
+  assert.doesNotMatch((await keel(dir, ['progress', 'pay.connect'])).out, /stale/);
+
+  assert.equal((await keel(dir, ['feature', 'set', 'pay.connect', '--remove-files', 'docs/**'])).code, 0);
+  assert.deepEqual(JSON.parse(read(dir, '.keel/features.json'))['pay.connect'].files, ['src/pay/**']);
+  assert.match((await keel(dir, ['feature', 'set', 'pay.connect', '--remove-files', 'apps/**'])).err, /does not own apps\/\*\*/);
+});
+
+test('a brace glob is one glob: its commas do not split it', async () => {
+  const dir = await project();
+  await keel(dir, ['feature', 'add', 'crm.contacts', '--title', 'Contacts', '--files', 'src/crm/**']);
+  await keel(dir, ['scope', 'start', 'crm.contacts']);
+  const r = await keel(dir, ['scope', 'widen', 'packages/{db/**,api/**},lib/x.ts', '--reason', 'schema and api']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(read(dir, '.keel/scope.json')).files, ['src/crm/**', 'packages/{db/**,api/**}', 'lib/x.ts']);
 });
