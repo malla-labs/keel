@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { noteWrite } from './tamper.mjs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -35,6 +36,7 @@ export function readJSON(file, fallback) {
 export function writeJSON(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
+  noteWrite(file);
 }
 
 export function writeText(file, text) {

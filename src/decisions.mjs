@@ -83,6 +83,24 @@ export function loadDecisions(project) {
   return records;
 }
 
+/**
+ * Decisions of the other repositories of the same product (`shared` in .keel/project.json:
+ * [{ "name": "turborepo", "path": "../xplori-turborepo" }]), so code here may cite them.
+ * Returns { byId: Map(id → { record, from }), missing: [names whose keel project was not found] }.
+ */
+export function loadSharedDecisions(project, load) {
+  const byId = new Map();
+  const missing = [];
+  for (const s of project.cfg.shared ?? []) {
+    const dir = path.resolve(project.root, String(s.path ?? ''));
+    let other;
+    try { other = load(dir); } catch { missing.push(s.name ?? s.path); continue; }
+    if (path.resolve(other.root) !== dir) { missing.push(s.name ?? s.path); continue; }
+    for (const r of loadDecisions(other)) if (r.id && !byId.has(r.id)) byId.set(r.id, { record: r, from: s.name ?? s.path });
+  }
+  return { byId, missing };
+}
+
 export function indexDecisions(records) {
   const byId = new Map();
   for (const r of records) if (r.id) byId.set(r.id, r);

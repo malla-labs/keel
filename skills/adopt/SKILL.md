@@ -41,5 +41,7 @@ Run `keel rules` first and follow it. **Change no code and no test.** This skill
 
 ## 4. Close
 
-12. `keel adopted`, so the weekly pace does not count what already existed. Then `keel check`. If it fails only on old tests that cite nothing (`test cites nothing`), run `keel baseline` and say how many errors were baselined. Fix any other error.
+12. `keel adopted`, so the weekly pace does not count what already existed. Then `keel check`. If it fails only on old tests that cite nothing (`test cites nothing`), run `keel baseline` and say how many errors were baselined. Fix any other error. Then show `keel tests suggest`: the uncited tests grouped by the feature each most likely tests. With the owner's confirmation, add the checks and the `Covers:` lines feature by feature, run `keel baseline shrink` after each, and report `keel baseline status`.
+    - A hand-written state file: keep it, and run `keel state mark --after '<heading>'` so keel owns only its block. A hand-kept open-questions file: write its questions as JSON (number, uid, asked date, section, and `splitFrom` for a question split in parts) and run `keel question import --file <json>`; keep the file's own header and pointers with `keel question mark` before the import.
+    - A product spread over several repositories that cite the same decisions: propose `shared` in each repository that cites another's records (`keel propose --reason '<why>' -- config set shared '[{"name":"web","path":"../web"}]'`).
 13. Show `keel progress` in a code block, then at most 6 lines: features registered by status, checks linked, rules proposed (they need the owner: `keel decision accept <ID> --by <owner> --quote "…"`), questions asked, what to set in `.keel/project.json` (`owners`, `verify.quick`, `decisions`).

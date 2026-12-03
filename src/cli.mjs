@@ -1,17 +1,20 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { KeelError, fail, splitOutsideBraces } from './util.mjs';
+import { KeelError, fail, gitChanged, matchesAny, splitOutsideBraces } from './util.mjs';
+import { outOfScope, tamperedFiles } from './tamper.mjs';
+import { applyProposal, formatProposals, propose, rejectProposal, setConfig, showConfig } from './proposals.mjs';
 import { findRoot, loadProject, worktreeHint } from './config.mjs';
 import { acceptDecision, loadDecisions, newDecision, nextId, renumberRecord } from './decisions.mjs';
 import { writeCiWorkflow } from './ci.mjs';
-import { addQuestion, answerQuestion, withdrawQuestion, formatQuestion, loadQuestions, renderOpenQuestions } from './questions.mjs';
+import { addQuestion, answerQuestion, withdrawQuestion, formatQuestion, importQuestions, loadQuestions, markOpenQuestions, renderOpenQuestions } from './questions.mjs';
 import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeatures, setFeature } from './features.mjs';
 import { allowDeps, clearScope, judge, loadScope, startScope, widenScope } from './scope.mjs';
-import { baseline, check } from './check.mjs';
-import { brief, renderState, writeSummary } from './state.mjs';
+import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
+import { brief, markState, renderState, writeSummary } from './state.mjs';
 import { scan } from './scan.mjs';
 import { addFeatureTrailer, hooksStatus, installHooks, installMergeSupport, mergeSupportStatus, uninstallHooks, uninstallMergeSupport } from './githooks.mjs';
 import { runMergeDriver } from './team.mjs';
+import { runTextMergeDriver } from './textmerge.mjs';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { init } from './init.mjs';
@@ -23,6 +26,7 @@ import { architecturePath, formatModules, loadArchitecture, renderArchitecture, 
 const HELP = `keel: decisions, questions, features and guards for a project.
 
   keel version | --version         (the installed keel version)
+  keel path install [--dir DIR]   (put \`keel\` on PATH: a script that runs the newest installed keel)
   keel rules [rules|questions|briefing]   (print keel's working rules, the question pattern, the subagent brief)
   keel init [--name N] [--mode full|light] [--pattern P] [--owner NAME] [--session-owner]
   keel decision next <AREA>
@@ -34,10 +38,13 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel decision renumber <RECORD FILE> [--refs GLOBS]   (after a merge: give a record that collides a new number)
   keel question add --kind product|engineering --question Q --blocks WHY
                     --option TEXT --option '*RECOMMENDED' [--option ...] --default TEXT
-                    [--feature F] [--decision ID]          (or: --json '<object>')
+                    [--feature F] [--decision ID] [--source WHERE] [--section S]   (or: --json '<object>')
+                    (a product question may recommend nothing; --source says what backs the recommendation)
   keel question answer <Q> --answer A|TEXT --by WHO [--quote TEXT] [--decision ID] [--work TEXT]
   keel question withdraw <Q> --reason WHY --by WHO   (replaced by better questions, or no longer needed)
   keel question list [--kind K]
+  keel question import --file F   (questions kept by hand before keel: their numbers, uids and asked dates are kept)
+  keel question mark              (keep the open-questions file's own header and footer: keel owns only its marked block)
   keel feature add <ID> --title T [--status S] [--files GLOBS] [--risk low|normal|high]
   keel feature check <ID> --add TEXT [--test 'FILE::TEST NAME']   (--test links an existing test, no edit needed)
   keel feature check <ID> --link N --test 'FILE::TEST NAME'
@@ -58,11 +65,18 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel scope start <FEATURE> [--files GLOBS] [--take] | widen <GLOB> --reason WHY | deps <DECISION> | clear | show
   keel check [--changed] [--strict] [--json]
   keel baseline                   (adopting keel: record today's errors so only new ones fail)
+  keel baseline status | shrink   (how much of the baseline is fixed; drop the fixed entries, adding none)
+  keel tests suggest [--json]     (test files citing nothing, grouped by the feature each most likely tests)
   keel scan                       (facts about the repository: languages, manifests, test scripts, layout, docs)
   keel summary set --file F | --text T   (the project summary every session reads; at most 40 lines)
   keel ci github                  (write .github/workflows/keel.yml: keel check --strict and keel verify on every pull request)
   keel githooks install|uninstall|status   (git pre-commit, commit-msg, pre-push; never overwrites other hooks)
   keel adopted                    (mark the end of adopting a project: what existed is not counted as pace)
+  keel propose --reason WHY -- <keel command>   (a change only the owner makes: a setting, a wider scope, an answer)
+  keel proposals                  (open proposals, each with what it changes)
+  keel apply <p-n> | reject <p-n> --reason WHY   (the owner, from their own terminal; Claude's guard refuses these)
+  keel config show [KEY] | set KEY VALUE   (.keel/project.json; set is the owner's, usually through a proposal)
+  keel state mark [--after HEADING]   (adopt a hand-written state file: keel adds and owns only its marked block)
   keel render
   keel brief
   keel hook guard|brief|prompt|stop      (for Claude Code hooks; reads the event on stdin)
@@ -102,6 +116,13 @@ function one(v, name) {
 
 export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n'), err: (s) => process.stderr.write(s + '\n'), stdin: readStdin }) {
   if (argv[0] === '--version' || argv[0] === '-v') argv = ['version'];
+  // `keel propose --reason WHY -- <keel command>`: what follows `--` is the proposed command, kept whole.
+  let proposed = null;
+  if (argv[0] === 'propose') {
+    const cut = argv.indexOf('--');
+    proposed = cut === -1 ? [] : argv.slice(cut + 1);
+    if (cut !== -1) argv = argv.slice(0, cut);
+  }
   const { pos, opts } = parseArgs(argv);
   const [cmd, sub, ...rest] = pos;
   const json = (v) => io.out(JSON.stringify(v, null, 2));
@@ -120,6 +141,11 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
       case 'hook':
         if (sub === 'git') return gitHook(rest[0], rest[1], io, rest.slice(2));
         return await hook(sub, io);
+      case 'path': {
+        if (sub !== 'install') fail('Use `keel path install [--dir DIR]`.');
+        json(installShim(one(opts.dir, 'dir')));
+        return 0;
+      }
       case 'rules': {
         const names = { rules: 'rules.md', questions: 'question-pattern.md', briefing: 'briefing.md' };
         const file = names[sub ?? 'rules'];
@@ -166,6 +192,7 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
             kind: one(opts.kind, 'kind'), question: one(opts.question, 'question'), blocks: one(opts.blocks, 'blocks'),
             options: [].concat(opts.option ?? []), default: one(opts.default, 'default'),
             feature: one(opts.feature, 'feature'), decision: one(opts.decision, 'decision'),
+            source: one(opts.source, 'source'), section: one(opts.section, 'section'),
           };
           const r = addQuestion(project, input);
           logEvent(project, 'question.add', { id: r.id, kind: r.kind, ...(input.feature ? { feature: input.feature } : {}) });
@@ -188,6 +215,17 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           renderState(project);
           return 0;
         }
+        if (sub === 'import') {
+          const file = one(opts.file, 'file');
+          if (!file) fail('--file is required: a JSON list of the hand-kept questions.', 'Each item: { "id", "kind", "question", "blocks", "options", "default" } and optionally "uid", "asked", "section", "splitFrom", "source", "feature", "decision".');
+          const data = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
+          const r = importQuestions(project, Array.isArray(data) ? data : data.questions);
+          logEvent(project, 'question.import', { ids: r.imported });
+          renderState(project);
+          json(r);
+          return 0;
+        }
+        if (sub === 'mark') { json(markOpenQuestions(project)); return 0; }
         if (sub === 'list') {
           const kind = one(opts.kind, 'kind');
           const qs = loadQuestions(project).open.filter((q) => !kind || q.kind === kind);
@@ -286,13 +324,27 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
       }
       case 'check': {
         const r = check(project, { changed: Boolean(opts.changed), strict: Boolean(opts.strict) });
-        if (opts.json) json(r);
+        if (opts.json) { const { baselineUsed, ...out } = r; json(out); }
         else io.out(formatCheck(r));
         return r.errors.length ? 1 : 0;
       }
       case 'baseline':
+        if (sub === 'status') { json(baselineStatus(project)); return 0; }
+        if (sub === 'shrink') { const r = shrinkBaseline(project); logEvent(project, 'baseline.shrink', r); json(r); return 0; }
+        if (sub) break;
         json(baseline(project));
         return 0;
+      case 'tests': {
+        if (sub !== 'suggest') fail('Use `keel tests suggest`.');
+        const r = suggestCovers(project);
+        if (opts.json) { json(r); return 0; }
+        const lines = [`${r.uncited} test files cite nothing.`];
+        for (const [id, files] of Object.entries(r.byFeature)) lines.push(`\n${id} (${files.length}):`, ...files.map((f) => `  ${f}`));
+        if (r.unmatched.length) lines.push(`\nNo feature found (${r.unmatched.length}):`, ...r.unmatched.map((f) => `  ${f}`));
+        lines.push('\nConfirm with the owner, then add `Covers: <feature>#<check>` to each test (add the check first: `keel feature check <id> --add`), and run `keel baseline shrink`.');
+        io.out(lines.join('\n'));
+        return 0;
+      }
       case 'progress': {
         const p = progress(project);
         if (opts.json) json(sub ? { ...p, features: p.features.filter((f) => f.id === sub) } : p);
@@ -324,6 +376,37 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         if (sub === 'status' || sub === undefined) { json({ ...hooksStatus(project.root), 'merge-driver': mergeSupportStatus(project.root) }); return 0; }
         break;
       }
+      case 'propose': {
+        const r = propose(project, proposed, one(opts.reason, 'reason'));
+        logEvent(project, 'proposal.add', { id: r.id, command: proposed });
+        json(r);
+        return 0;
+      }
+      case 'proposals':
+        io.out(formatProposals(project));
+        return 0;
+      case 'apply': {
+        const r = await applyProposal(project, sub, (command) => main(command, io));
+        logEvent(project, 'proposal.apply', { id: r.id, by: r.by });
+        json(r);
+        return 0;
+      }
+      case 'reject': {
+        const r = rejectProposal(project, sub, one(opts.reason, 'reason'));
+        logEvent(project, 'proposal.reject', { id: r.id });
+        json(r);
+        return 0;
+      }
+      case 'config': {
+        if (sub === 'set') { const r = setConfig(project, rest[0], rest[1]); logEvent(project, 'config.set', r); json(r); return 0; }
+        if (sub === 'show' || sub === undefined) { json(showConfig(project, rest[0])); return 0; }
+        break;
+      }
+      case 'state': {
+        if (sub !== 'mark') fail('Use `keel state mark [--after HEADING]`.');
+        json(markState(project, { after: one(opts.after, 'after') }));
+        return 0;
+      }
       case 'adopted':
         logEvent(project, 'adopt.done', {});
         io.out('Adoption recorded: the weekly pace counts from now.');
@@ -338,6 +421,8 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         io.out(brief(project));
         return 0;
     }
+    const usage = HELP.split('\n').filter((l) => l.startsWith(`  keel ${cmd} `) || l.startsWith(`  keel ${cmd}\t`));
+    if (usage.length) fail(sub ? `Unknown command: keel ${cmd} ${sub}` : `keel ${cmd} needs a subcommand.`, usage.map((l) => l.trim()).join('\n'));
     fail(`Unknown command: ${[cmd, sub].filter(Boolean).join(' ')}`, 'Run `keel help`.');
   } catch (e) {
     if (e instanceof KeelError) {
@@ -347,6 +432,37 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
     if (e instanceof SyntaxError) { io.err(`keel: invalid JSON: ${e.message}`); return 1; }
     throw e;
   }
+}
+
+/**
+ * Puts a `keel` command on PATH: a small script in DIR (default ~/.local/bin) that runs the newest
+ * keel the Claude Code plugin installed, so it keeps working after each plugin update.
+ */
+function installShim(dirArg) {
+  const bin = fileURLToPath(new URL('../bin/keel', import.meta.url));
+  const versionDir = path.dirname(path.dirname(bin));
+  const fromCache = /^\d+\.\d+\.\d+$/.test(path.basename(versionDir));
+  const dir = path.resolve(String(dirArg ?? path.join(process.env.HOME ?? '~', '.local', 'bin')).replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
+  const target = fromCache
+    ? `const base = ${JSON.stringify(path.dirname(versionDir))};
+const v = fs.readdirSync(base).filter((d) => /^\\d+\\.\\d+\\.\\d+$/.test(d) && fs.existsSync(path.join(base, d, 'bin', 'keel')))
+  .sort((a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; }).pop();
+if (!v) { console.error('keel: no keel version under ' + base + '; reinstall the plugin.'); process.exit(1); }
+const bin = path.join(base, v, 'bin', 'keel');`
+    : `const bin = ${JSON.stringify(bin)};`;
+  const shim = `#!/usr/bin/env node
+// Written by \`keel path install\`: runs the newest keel installed by the Claude Code plugin.
+const fs = require('node:fs');
+const path = require('node:path');
+${target}
+const r = require('node:child_process').spawnSync(process.execPath, [bin, ...process.argv.slice(2)], { stdio: 'inherit' });
+process.exit(r.status ?? 1);
+`;
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'keel');
+  fs.writeFileSync(file, shim, { mode: 0o755 });
+  const onPath = (process.env.PATH ?? '').split(path.delimiter).map((p) => path.resolve(p)).includes(dir);
+  return { written: file, onPath, ...(onPath ? {} : { add: `export PATH="${dir}:$PATH"   (in ~/.zshrc or ~/.bashrc)` }) };
 }
 
 /** Open important findings stand between a feature and "built", like a check without a test. */
@@ -412,6 +528,11 @@ async function hook(kind, io) {
     const { cfg } = project;
     if (cfg.mode === 'light' || cfg.gate === 'off') return 0;
     const r = check(project, { changed: true });
+    // What the guard could not see: keel's files written by a script, and files changed outside the scope.
+    for (const f of tamperedFiles(project)) r.errors.push({ where: f, message: 'was changed outside the keel CLI (by a script or a hand edit). Put it back (`git checkout -- <file>` or the last `keel` result) and make the change with a `keel` command' });
+    const scope = loadScope(project);
+    const inScope = (f) => matchesAny(f, [...cfg.alwaysInScope, ...(scope?.files ?? [])]) || matchesAny(f, cfg.ignore);
+    for (const f of outOfScope(project, scope, gitChanged(project.root), inScope)) r.errors.push({ where: f, message: `changed outside the scope of ${scope.feature}. Revert it, or if the work needs it, propose a wider scope for the owner (\`keel propose --reason '<why>' -- scope widen '<glob>' --reason '<why>'\`). If the user changed it, say so` });
     if (!r.errors.length) return 0;
     const report = formatCheck(r);
     if (cfg.gate === 'observe') { gateLog(project, event, report); return 0; }
@@ -440,6 +561,7 @@ function gitHook(kind, arg, io, extra = []) {
     for (const r of renumbered) io.err(`keel merge: ${arg}: their ${String(r.from).includes('#') ? r.from : `#${r.from}`} became ${String(r.to).includes('#') ? r.to : `#${r.to}`} (the number was taken on this branch). Update any reference to it.`);
     return 0;
   }
+  if (kind === 'text-merge') return runTextMergeDriver(...extra) ? 1 : 0;
   const root = findRoot(process.cwd());
   if (!root) return 0;
   const project = loadProject(root);

@@ -8,6 +8,7 @@ import { indexDecisions, loadDecisions } from './decisions.mjs';
 import { loadScope } from './scope.mjs';
 import { openFindings } from './reviews.mjs';
 import { architecturePath } from './architecture.mjs';
+import { noteWrite } from './tamper.mjs';
 
 const COVERS_RE = /\bCovers:\s*([^\n*]+)/g;
 const CHECK_REF_RE = /[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*#\d+/g;
@@ -20,6 +21,7 @@ function now() {
 export function logEvent(project, type, data = {}) {
   fs.mkdirSync(project.paths.keel, { recursive: true });
   fs.appendFileSync(historyFile(project), JSON.stringify({ at: now(), type, ...data }) + '\n');
+  noteWrite(historyFile(project));
 }
 
 export function historyFile(project) {

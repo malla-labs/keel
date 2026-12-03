@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decision, keel, project, write } from './helpers.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { decision, keel, project, read, write } from './helpers.mjs';
 
 async function withFeature() {
   const dir = await project();
@@ -77,4 +79,42 @@ test('a baseline lets old errors pass while a new one still fails', async () => 
   const r = await keel(dir, ['check']);
   assert.equal(r.code, 1);
   assert.match(r.out, /old\.test\.ts:2: test cites nothing/);
+});
+
+test('code may cite the decisions of the product\'s other repositories named in `shared`', async () => {
+  const web = await project();
+  await decision(web, ['--title', 'Cards are tokenized', '--decision', 'Card numbers are never stored.']);
+  const app = await project();
+  const cfgFile = path.join(app, '.keel/project.json');
+  const cfg = JSON.parse(read(app, '.keel/project.json'));
+  write(app, 'src/pay.ts', '// Decision: P-001\nexport const pay = 1;\n');
+  assert.match((await keel(app, ['check'])).out, /cites P-001, which does not exist/);
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, shared: [{ name: 'web', path: path.relative(app, web) }] }));
+  assert.equal((await keel(app, ['check'])).code, 0);
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, shared: [{ name: 'web', path: '../no-such-repo' }] }));
+  const missing = await keel(app, ['check']);
+  assert.equal(missing.code, 0);
+  assert.match(missing.out, /WARN  \.keel\/project\.json shared: web: no keel project at that path/);
+  assert.match(missing.out, /cites P-001, which is not here; web could not be read/);
+});
+
+test('baselined errors: status shows what is fixed, shrink drops it, and tests suggest groups uncited tests by feature', async () => {
+  const dir = await project();
+  await keel(dir, ['feature', 'add', 'pay.charge', '--title', 'Charges', '--files', 'src/pay/**']);
+  write(dir, 'src/pay/charge.test.ts', "test('charges', () => {});\n");
+  write(dir, 'src/pay/refund/refund.test.ts', "test('refunds', () => {});\n");
+  write(dir, 'tools/x.test.ts', "test('x', () => {});\n");
+  assert.equal(JSON.parse((await keel(dir, ['baseline'])).out).baselined, 3);
+  const s = JSON.parse((await keel(dir, ['tests', 'suggest', '--json'])).out);
+  assert.deepEqual(s.byFeature, { 'pay.charge': ['src/pay/charge.test.ts', 'src/pay/refund/refund.test.ts'] });
+  assert.deepEqual(s.unmatched, ['tools/x.test.ts']);
+
+  await keel(dir, ['feature', 'check', 'pay.charge', '--add', 'A card is charged once']);
+  write(dir, 'src/pay/charge.test.ts', "// Covers: pay.charge#1\ntest('charges', () => {});\n");
+  const st = JSON.parse((await keel(dir, ['baseline', 'status'])).out);
+  assert.deepEqual([st.recorded, st.left, st.fixed], [3, 2, 1]);
+  assert.deepEqual(JSON.parse((await keel(dir, ['baseline', 'shrink'])).out), { before: 3, after: 2, dropped: 1 });
+  // The fixed error cannot come back silently.
+  write(dir, 'src/pay/charge.test.ts', "test('charges', () => {});\n");
+  assert.equal((await keel(dir, ['check'])).code, 1);
 });

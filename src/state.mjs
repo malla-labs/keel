@@ -1,6 +1,7 @@
 import { loadArchitecture } from './architecture.mjs';
 import { isHolder, ownerNames, sessionOwner } from './team.mjs';
 import fs from 'node:fs';
+import path from 'node:path';
 import { fail, writeText } from './util.mjs';
 
 function version() {
@@ -90,6 +91,31 @@ export function renderStateText(project, current) {
   const b = current.indexOf(END);
   if (a === -1 || b === -1) return current;
   return current.slice(0, a) + block + current.slice(b + END.length);
+}
+
+/**
+ * Adopts a hand-written state file: adds keel's block (at the end, or after the section whose heading
+ * contains `after`) and fills it. keel owns only that block; the rest of the file stays the team's.
+ */
+export function markState(project, { after } = {}) {
+  const file = project.paths.state;
+  if (!fs.existsSync(file)) fail(`${path.relative(project.root, file)} does not exist.`, 'Set `state` in .keel/project.json to the hand-written state file, or run `keel init` to create one.');
+  let text = fs.readFileSync(file, 'utf8');
+  if (text.includes(BEGIN)) return { file: path.relative(project.root, file), added: false };
+  const block = `\n## Where things stand (keel)\n\n${BEGIN}\n${END}\n`;
+  if (after) {
+    const lines = text.split('\n');
+    const h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.toLowerCase().includes(String(after).toLowerCase()));
+    if (h === -1) fail(`No heading in ${path.relative(project.root, file)} contains "${after}".`);
+    const level = lines[h].match(/^#+/)[0].length;
+    let end = lines.findIndex((l, i) => i > h && /^#{1,6}\s/.test(l) && l.match(/^#+/)[0].length <= level);
+    if (end === -1) end = lines.length;
+    lines.splice(end, 0, ...block.split('\n').slice(0, -1));
+    text = lines.join('\n');
+  } else text = text.replace(/\n*$/, '\n') + block;
+  writeText(file, text);
+  renderState(project);
+  return { file: path.relative(project.root, file), added: true };
 }
 
 export function renderState(project) {

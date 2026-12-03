@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { decision, keel, project, write } from './helpers.mjs';
+import { decision, keel, project, read, write } from './helpers.mjs';
 
 const edit = (dir, rel) => JSON.stringify({ cwd: dir, tool_name: 'Edit', tool_input: { file_path: path.join(dir, rel) } });
 const bash = (dir, command) => JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command } });
@@ -171,4 +171,31 @@ test('a git worktree without its own .keel/ is not the project of the checkout a
   // A plain subfolder of the project still finds it.
   write(dir, 'src/sub/b.ts', '');
   assert.equal((await keel(path.join(dir, 'src/sub'), ['progress'])).code, 0);
+});
+
+test('proposals: Claude proposes, the owner applies from their own terminal; the guard refuses apply and config set', async () => {
+  const dir = await project();
+  const bash = (command) => keel(dir, ['hook', 'guard'], JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command } }));
+  for (const c of ['keel apply p1', 'cd x && keel reject p1 --reason no', 'node "/u/.claude/plugins/cache/keel/keel/0.11.0/bin/keel" apply p1', 'keel config set verify.quick "npm test"']) {
+    const r = await bash(c);
+    assert.equal(r.code, 2, c);
+    assert.match(r.err, /owner's acts/);
+  }
+  assert.equal((await bash('git commit -m "explain keel apply"')).code, 0);
+  assert.equal((await bash('python3 -c "import json; json.dump({}, open(\'.keel/features.json\', \'w\'))"')).code, 2);
+  assert.equal((await bash('python3 -c "import json; print(json.load(open(\'.keel/features.json\')))"')).code, 0);
+
+  const p = await keel(dir, ['propose', '--reason', 'the tests run with npm', '--', 'config', 'set', 'verify.quick', 'npm test']);
+  assert.equal(p.code, 0, p.err);
+  assert.deepEqual(JSON.parse(p.out), { id: 'p1', preview: '.keel/project.json verify.quick: null → "npm test"', apply: 'keel apply p1' });
+  assert.match((await keel(dir, ['proposals'])).out, /p1 · .*\n  \.keel\/project\.json verify\.quick: null → "npm test"\n  why: the tests run with npm/);
+  const a = await keel(dir, ['apply', 'p1']);
+  assert.equal(a.code, 0, a.err);
+  assert.equal(JSON.parse(read(dir, '.keel/project.json')).verify.quick, 'npm test');
+  assert.equal((await keel(dir, ['proposals'])).out, 'No open proposals.');
+  assert.match(read(dir, '.keel/history.jsonl'), /"type":"proposal.apply"/);
+
+  assert.match((await keel(dir, ['config', 'set', 'gate', '"sometimes"'])).err, /gate must be/);
+  assert.equal(JSON.parse(read(dir, '.keel/project.json')).gate, 'enforce');
+  assert.match((await keel(dir, ['propose', '--reason', 'x', '--', 'apply', 'p1'])).err, /cannot be proposed/);
 });

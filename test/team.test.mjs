@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { keel, productQuestion, project, read } from './helpers.mjs';
@@ -156,4 +157,75 @@ test('merge: a feature both sides changed keeps each side\'s field changes and t
   assert.deepEqual(f.holder, { by: 'ana', since: 'x' });
   assert.deepEqual(f.links, { 2: 't.test.js::two' });
   assert.deepEqual(f.checks, { 1: 'one', 2: 'two' });
+});
+
+test('a merge keeps both branches\' hand-written parts of the state file; keel\'s block is rewritten', async () => {
+  const dir = await project();
+  const env = { ...process.env, PATH: `${path.dirname(KEEL)}:${process.env.PATH}`, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...args) => {
+    const r = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stdout}${r.stderr}`);
+    return r;
+  };
+  const edit = (from, to) => fs.writeFileSync(path.join(dir, 'docs/STATE.md'), read(dir, 'docs/STATE.md').replace(from, to));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, 'docs/STATE.md'), read(dir, 'docs/STATE.md').replace('## The project', '## Deploys\n\nNothing deployed.\n\n## Mocked\n\nPayments are mocked.\n\n## The project'));
+  await keel(dir, ['githooks', 'install']);
+  assert.doesNotMatch(read(dir, '.gitattributes'), /keel-generated/);
+  git('add', '-A');
+  git('commit', '-qm', 'init');
+
+  git('checkout', '-qb', 'other');
+  edit('Nothing deployed.', 'Staging is deployed.');
+  await keel(dir, ['feature', 'add', 'pay.refund', '--title', 'Refunds']);
+  git('add', '-A');
+  git('commit', '-qm', 'other');
+
+  git('checkout', '-q', 'main');
+  edit('Payments are mocked.', 'Payments are real on Wompi.');
+  await keel(dir, ['feature', 'add', 'pay.charge', '--title', 'Charges']);
+  git('add', '-A');
+  git('commit', '-qm', 'main');
+
+  git('merge', '-q', '--no-edit', 'other');
+  const state = read(dir, 'docs/STATE.md');
+  assert.match(state, /Staging is deployed\./);
+  assert.match(state, /Payments are real on Wompi\./);
+  assert.match(state, /pay\.charge/);
+  assert.match(state, /pay\.refund/);
+  assert.doesNotMatch(state, /<<<<<<<|>>>>>>>/);
+  assert.equal((await keel(dir, ['check'])).code, 0);
+});
+
+test('the stop gate catches keel files written by a script and changes outside the scope', async () => {
+  const dir = await project();
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...args) => spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  fs.mkdirSync(path.join(dir, 'src/other'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src/other/dirty.ts'), 'export const d = 1;\n');
+  await keel(dir, ['feature', 'add', 'pay.charge', '--title', 'Charges', '--files', 'src/pay/**']);
+  git('add', '-A');
+  git('commit', '-qm', 'init');
+  fs.writeFileSync(path.join(dir, 'src/other/dirty.ts'), 'export const d = 2;\n');
+  await keel(dir, ['scope', 'start', 'pay.charge']);
+  const stop = () => keel(dir, ['hook', 'stop'], JSON.stringify({ cwd: dir, session_id: `s${Math.random()}` }));
+  assert.equal((await stop()).code, 0, 'a change made before the scope started is not blamed on it');
+
+  fs.mkdirSync(path.join(dir, 'src/pay'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src/pay/a.ts'), 'export const a = 1;\n');
+  fs.writeFileSync(path.join(dir, 'src/other/b.ts'), 'export const b = 1;\n');
+  const out = await stop();
+  assert.equal(out.code, 2);
+  assert.match(out.err, /src\/other\/b\.ts: changed outside the scope of pay\.charge/);
+  assert.doesNotMatch(out.err, /dirty\.ts|src\/pay\/a\.ts/);
+  fs.rmSync(path.join(dir, 'src/other/b.ts'));
+
+  const f = path.join(dir, '.keel/features.json');
+  fs.writeFileSync(f, read(dir, '.keel/features.json').replace('"Charges"', '"Charges!"'));
+  const tampered = await stop();
+  assert.equal(tampered.code, 2);
+  assert.match(tampered.err, /\.keel\/features\.json: was changed outside the keel CLI/);
+  await keel(dir, ['feature', 'set', 'pay.charge', '--title', 'Charges again']);
+  assert.equal((await stop()).code, 0, 'a CLI write after it is the known content again');
 });

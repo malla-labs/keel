@@ -20,7 +20,7 @@ Run `keel rules` first and follow it. One feature at a time.
 
 6. For each check, in order: write its one test (`Covers: <id>#<n>` in the name or a comment just above), run it and see it fail, then make it pass. Stop at the check; no extra features.
 7. Independent checks may go to subagents: brief them as `keel rules briefing` says, one check each, in one message.
-8. Blocked by the scope guard: widen only with a reason (`keel scope widen '<glob>' --reason '<why>'`) when this work touches the path once; if the feature will own the path from now on, `keel feature set <id> --files '<glob>' --reason '<why>'`. Blocked on a dependency: record an engineering decision, then `keel scope deps <ID>`.
+8. Blocked by the scope guard: widen only with a reason (`keel scope widen '<glob>' --reason '<why>'`) when this work touches the path once, or propose it for the owner (`keel propose --reason '<why>' -- scope widen '<glob>' --reason '<why>'`, then tell them to run `keel apply p<n>`) when the session may not widen it itself; if the feature will own the path from now on, `keel feature set <id> --files '<glob>' --reason '<why>'`. Blocked on a dependency: record an engineering decision, then `keel scope deps <ID>`.
 
 ## 3. Close
 

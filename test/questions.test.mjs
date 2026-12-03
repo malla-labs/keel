@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { keel, productQuestion, project, read } from './helpers.mjs';
+import { keel, productQuestion, project, read, write } from './helpers.mjs';
 
 test('a question that breaks the pattern is refused with every problem listed', async () => {
   const dir = await project();
-  const r = await keel(dir, ['question', 'add', '--kind', 'product', '--question', 'Refund? And fees?', '--option', 'Yes', '--option', 'No']);
+  const r = await keel(dir, ['question', 'add', '--kind', 'engineering', '--question', 'Refund? And fees?', '--option', 'Yes', '--option', 'No']);
   assert.equal(r.code, 1);
   for (const p of ['one "?"', 'blocks is empty', 'exactly one option must be recommended', 'default is empty']) assert.ok(r.err.includes(p), p);
 });
@@ -71,4 +71,43 @@ test('a withdrawn question leaves the list and is filed with its reason', async 
   assert.equal((await keel(dir, ['question', 'withdraw', 'Q-1', '--by', 'lead', '--reason', 'split into Q-2 and Q-3'])).code, 0);
   assert.match(read(dir, 'docs/decisions/RESOLUTIONS_2026-11-25.md'), /\| Q-1 \| .* \| Withdrawn: split into Q-2 and Q-3 \| lead \|/);
   assert.equal((await keel(dir, ['check'])).code, 0);
+});
+
+test('a product question may recommend nothing; a recommendation may name its source', async () => {
+  const dir = await project();
+  const base = ['question', 'add', '--kind', 'product', '--question', 'Which fee does a host pay per booking?', '--blocks', 'Payouts need the number.', '--default', 'No fee until the owner answers.'];
+  const none = await keel(dir, [...base, '--option', '10%', '--option', '15%']);
+  assert.equal(none.code, 0, none.err);
+  assert.match(read(dir, 'docs/decisions/OPEN_QUESTIONS.md'), /_No recommendation: the owner decides\._/);
+  const sourced = await keel(dir, ['question', 'add', '--kind', 'product', '--question', 'Which tax applies to the fee?', '--blocks', 'Invoices need it.', '--default', 'None until answered.', '--option', '*VAT 13%', '--option', 'None', '--source', 'the accountant, email of 2026-11-20']);
+  assert.equal(sourced.code, 0, sourced.err);
+  assert.match(read(dir, 'docs/decisions/OPEN_QUESTIONS.md'), /\*\*Recommendation source:\*\* the accountant/);
+  const two = await keel(dir, ['question', 'add', '--kind', 'product', '--question', 'Which currency is shown?', '--blocks', 'Prices need it.', '--default', 'USD.', '--option', '*USD', '--option', '*EUR']);
+  assert.match(two.err, /at most one option may be recommended/);
+  const eng = await keel(dir, ['question', 'add', '--kind', 'engineering', '--question', 'Which queue carries refunds?', '--blocks', 'Refunds run later.', '--default', 'A table.', '--option', 'Postgres', '--option', 'Redis']);
+  assert.match(eng.err, /exactly one option must be recommended/);
+});
+
+test('hand-kept questions are imported with their numbers, uids, dates and sections; the file keeps its own header', async () => {
+  const dir = await project();
+  write(dir, 'docs/decisions/OPEN_QUESTIONS.md', '# Open questions\n\nTeam and accountant first. Contradictions: see CONTRADICTIONS.md.\n');
+  assert.equal((await keel(dir, ['question', 'mark'])).code, 0);
+  write(dir, 'import.json', JSON.stringify({ questions: [
+    { id: 12, uid: 'abc12345', asked: '2026-10-02', kind: 'product', section: 'Team and accountant', question: 'Which invoice series is used?', blocks: 'Invoices.', options: ['A1', 'B1'], default: 'A1.' },
+    { id: 40, splitFrom: 12, asked: '2026-10-03', kind: 'engineering', question: 'Where are invoices stored?', blocks: 'Storage.', options: ['*Postgres', 'Files'], default: 'Postgres.' },
+  ] }));
+  const r = await keel(dir, ['question', 'import', '--file', 'import.json']);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(r.out), { imported: [12, 40], lastId: 40 });
+  const store = JSON.parse(read(dir, '.keel/questions.json'));
+  assert.equal(store.open[0].uid, 'abc12345');
+  assert.equal(store.open[0].asked, '2026-10-02');
+  const md = read(dir, 'docs/decisions/OPEN_QUESTIONS.md');
+  assert.match(md, /^# Open questions\n\nTeam and accountant first\. Contradictions: see CONTRADICTIONS\.md\./);
+  assert.match(md, /### Team and accountant\n\n#### Q-12 · product/);
+  assert.match(md, /### Q-40 · engineering · split from Q-12/);
+  assert.equal(JSON.parse((await keel(dir, ['question', 'add', '--json', JSON.stringify({ kind: 'engineering', question: 'Which log level?', blocks: 'Logs.', options: ['*info', 'debug'], default: 'info.' })])).out).id, 41);
+  assert.match((await keel(dir, ['question', 'import', '--file', 'import.json'])).err, /Q-12 already exists/);
+  assert.equal((await keel(dir, ['check'])).code, 0);
+  assert.match((await keel(dir, ['question'])).err, /keel question add/);
 });
