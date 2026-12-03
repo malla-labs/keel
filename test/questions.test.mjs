@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { keel, productQuestion, project, read, write } from './helpers.mjs';
 
 test('a question that breaks the pattern is refused with every problem listed', async () => {
@@ -110,4 +111,37 @@ test('hand-kept questions are imported with their numbers, uids, dates and secti
   assert.match((await keel(dir, ['question', 'import', '--file', 'import.json'])).err, /Q-12 already exists/);
   assert.equal((await keel(dir, ['check'])).code, 0);
   assert.match((await keel(dir, ['question'])).err, /keel question add/);
+});
+
+test('question mark on a file keel wrote whole drops the old generated body, and the text outside the block is editable', async () => {
+  const dir = await project();
+  await keel(dir, productQuestion);
+  // A file marked by 0.11.0 on top of the old generated body: every question twice.
+  const old = read(dir, 'docs/decisions/OPEN_QUESTIONS.md');
+  write(dir, 'docs/decisions/OPEN_QUESTIONS.md', `${old}\n<!-- keel:questions -->\n<!-- /keel:questions -->\n`);
+  await keel(dir, ['render']);
+  assert.equal(read(dir, 'docs/decisions/OPEN_QUESTIONS.md').match(/### Q-1 /g).length, 2);
+  const r = await keel(dir, ['question', 'mark']);
+  assert.deepEqual(JSON.parse(r.out), { added: false, removedOldGeneratedBody: true });
+  const md = read(dir, 'docs/decisions/OPEN_QUESTIONS.md');
+  assert.equal(md.match(/### Q-1 /g).length, 1);
+  assert.match(md, /^# Open questions\n\n<!-- keel:questions -->/);
+  assert.doesNotMatch(md, /Do not edit: use/);
+  assert.equal((await keel(dir, ['check'])).code, 0);
+
+  const file = path.join(dir, 'docs/decisions/OPEN_QUESTIONS.md');
+  const guard = (content) => keel(dir, ['hook', 'guard'], JSON.stringify({ cwd: dir, tool_name: 'Write', tool_input: { file_path: file, content } }));
+  assert.equal((await guard(md.replace('# Open questions\n', '# Open questions\n\nTeam and accountant first.\n'))).code, 0);
+  const inside = await guard(md.replace('50% refund', '60% refund'));
+  assert.equal(inside.code, 2);
+  assert.match(inside.err, /block between <!-- keel:questions -->/);
+  const bash = await keel(dir, ['hook', 'guard'], JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command: `sed -i '' -e '1a\\
+Pointer.' ${file}` } }));
+  assert.equal(bash.code, 0, bash.err);
+
+  // A fresh, never-marked generated file: mark keeps only the title.
+  const fresh = await project();
+  await keel(fresh, productQuestion);
+  assert.deepEqual(JSON.parse((await keel(fresh, ['question', 'mark'])).out), { added: true, removedOldGeneratedBody: true });
+  assert.equal(read(fresh, 'docs/decisions/OPEN_QUESTIONS.md').match(/### Q-1 /g).length, 1);
 });
