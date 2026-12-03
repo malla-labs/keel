@@ -62,7 +62,7 @@ Options take a value as the next argument or with `=` (`--area=S`). A repeated o
 
 ### `keel version` (or `--version`, `-v`)
 
-Prints the installed keel version. The session brief's first line shows it too (`keel 0.10.1 · <project> · …`).
+Prints the installed keel version. The session brief's first line shows it too (`keel 0.11.0 · <project> · …`).
 
 ### `keel rules [rules|questions|briefing]`
 
@@ -103,6 +103,10 @@ Creates `.keel/` and the docs skeleton in the current folder. Never overwrites a
 | `question answer <Q> --answer A\|TEXT --by WHO [--quote] [--decision ID] [--work TEXT]` | Product questions need an owner. A letter expands to the option's text. Files a row in `RESOLUTIONS_<date>.md`; `--work` adds an item to the question's feature |
 | `question withdraw <Q> --reason WHY --by WHO` | Removes a question that is no longer needed or is replaced; files it as withdrawn |
 | `question list [--kind K]` | Prints open questions in the pattern |
+| `question add … --source WHERE` | What backs the recommendation (a decision, an adviser, a contract); rendered under the options. A product question may recommend no option: it renders "No recommendation: the owner decides". An engineering question recommends exactly one |
+| `question add … --section S` | Groups the question under `### S` in the open-questions file |
+| `question import --file F` | Imports questions kept by hand before keel: a JSON list (or `{ "questions": [...] }`) of `{ id, kind, question, blocks, options, default }` with optional `uid`, `asked`, `section`, `splitFrom` (the hand-kept number a split question came from), `source`, `feature`, `decision`. Numbers, uids and asked dates are kept; wording rules are not applied; nothing is imported if any item fails |
+| `question mark` | Adds keel's markers (`<!-- keel:questions -->` … `<!-- /keel:questions -->`) to the open-questions file: from then on keel rewrites only that block, and the header, footer and pointers around it are yours |
 
 `question add` options: `--kind`, `--question`, `--blocks`, `--option` (2 to 4, mark the recommended one with a leading `*`; typed labels such as `A)` are removed), `--default`, `--feature`, `--decision`, or all of it as `--json '{"kind":…,"options":["*…","…"]}'`.
 
@@ -132,6 +136,8 @@ Writes the project summary between `<!-- keel:summary -->` markers in the state 
 Marks the end of an adoption in the history. The weekly table counts only what happens after it.
 
 ### `keel githooks install|uninstall|status`
+
+Also writes keel's block in `.gitattributes`: the JSON stores merge through keel's driver, `history.jsonl` as a union, and the Markdown files keel writes into (the state file, `OPEN_QUESTIONS.md`, `ARCHITECTURE.md`) through `keel-text`: the team's text merges like any file and conflicts as usual, while keel's marked blocks are kept as ours and rewritten by `post-merge`. A file keel writes whole (no markers) is kept as ours. Rerun `install` after upgrading from 0.10, whose driver kept the whole state file as ours.
 
 Installs `pre-commit` (`keel hook git pre-commit`: `check --changed`), `commit-msg` (adds `Feature: <id>` when a scope is active) and `pre-push` (`check`, then `verify.quick`) into `core.hooksPath` or `.git/hooks`. Each is a marked block placed first in the hook file, so an existing hook's `exit 0` cannot skip it; uninstall removes only the block and deletes a file left empty. The block finds `keel` on PATH, else the CLI that installed it; without either it prints a note and lets git go on. `gate` decides: `enforce` blocks (exit 1), `observe` prints, `off` skips.
 
@@ -198,7 +204,7 @@ An open `important` finding blocks `feature set <id> --status built`. `keel prog
 
 ### History log
 
-`.keel/history.jsonl`, one JSON event per line, written by the CLI only: `decision.new`, `decision.accept`, `question.add`, `question.answer`, `question.withdraw`, `feature.add`, `feature.check`, `feature.status` (with `from` and `to`), `feature.verified` (with `evidence`, or `stale: true`), `feature.link`, `review.finding`, `review.resolve`, `module.add`, `module.set`, `decision.renumber`, `summary.set`, `adopt.done`, `githooks.install`, `scope.start`, `scope.widen` (with the reason), `scope.deps`, `scope.clear`. Each has `at` (ISO time) and the ids involved.
+`.keel/history.jsonl`, one JSON event per line, written by the CLI only: `decision.new`, `decision.accept`, `question.add`, `question.answer`, `question.withdraw`, `feature.add`, `feature.check`, `feature.status` (with `from` and `to`), `feature.verified` (with `evidence`, or `stale: true`), `feature.link`, `review.finding`, `review.resolve`, `module.add`, `module.set`, `decision.renumber`, `summary.set`, `adopt.done`, `githooks.install`, `scope.start`, `scope.widen` (with the reason), `scope.deps`, `scope.clear`, `question.import`, `proposal.add`, `proposal.apply`, `proposal.reject`, `config.set`, `baseline.shrink`. Each has `at` (ISO time) and the ids involved.
 
 ### `keel scope …`
 
@@ -215,7 +221,41 @@ Checks the whole project ([what](#what-keel-check-checks)). `--changed` limits c
 
 ### `keel baseline`
 
-Runs `check`, records every current error in `.keel/baseline.json` (by file and a hash of message plus line text, with counts), and from then on `check` skips those. Rerun it to shrink the baseline after fixing old errors.
+Runs `check`, records every current error in `.keel/baseline.json` (by file and a hash of message plus line text, with counts), and from then on `check` skips those. Rerunning it records today's errors again, new ones included; to drop only fixed ones, use `shrink`.
+
+| Command | Effect |
+|---|---|
+| `baseline status` | Recorded, still present, fixed, percent fixed, and the ten files with the most left |
+| `baseline shrink` | Drops the entries that no longer occur, so a fixed error cannot come back unnoticed. Never adds one |
+
+### `keel tests suggest [--json]`
+
+Test files with no `Covers:`, grouped by the feature each most likely tests: features whose files match the test, else those whose folders share the longest path with it (two segments at least). Files with no candidate are listed apart. Nothing is written: confirm with the owner, add the checks and `Covers:` lines, then `keel baseline shrink`.
+
+### `keel state mark [--after HEADING]`
+
+Adopts a hand-written state file: adds keel's block (`<!-- keel:state -->` … `<!-- /keel:state -->`) at the end, or after the section whose heading contains HEADING, and fills it. keel owns only that block; the rest stays yours. `keel check` warns while the state file has no block.
+
+### `keel propose`, `keel proposals`, `keel apply`, `keel reject`
+
+A change only the owner makes, proposed by anyone and applied by the owner with one command:
+
+| Command | Effect |
+|---|---|
+| `propose --reason WHY -- <keel command>` | Stores the command as `p<n>` in `.keel/proposals.json` and prints what it changes. Proposable: `config set`, `scope`, `question`, `decision`, `feature`, `module`, `review`, `summary` |
+| `proposals` | Each open proposal with its preview, reason and the command to apply it |
+| `apply p<n>` | Runs the command, closes the proposal and logs `proposal.apply` with who applied it. On a team (owners with emails) only an owner's git identity may apply |
+| `reject p<n> --reason WHY` | Closes it unapplied |
+
+Claude's guard refuses `keel apply`, `keel reject` and `keel config set`: the owner runs them in their own terminal.
+
+### `keel config show [KEY] | set KEY VALUE`
+
+`show` prints the configuration (defaults included) or one key (a dot path: `verify.quick`). `set` writes one key of `.keel/project.json`; VALUE is JSON, or plain text. A value that makes the configuration invalid is refused and nothing changes.
+
+### `keel path install [--dir DIR]`
+
+Writes a `keel` script in DIR (default `~/.local/bin`) that runs the newest keel the plugin installed, so the command survives plugin updates. Says how to add DIR to PATH when it is not there.
 
 ### `keel render`, `keel brief`
 
@@ -224,6 +264,13 @@ Runs `check`, records every current error in `.keel/baseline.json` (by file and 
 ### `keel hook guard|brief|prompt|stop`
 
 For hooks only. Reads the Claude Code event as JSON on stdin.
+
+The stop gate adds two checks to `keel check --changed`, for what the guard cannot see (a file written by a script):
+
+- A file in `.keel/` that only the CLI writes, whose content is neither what keel last wrote (recorded in the git folder, `keel-written.json`) nor what is committed.
+- With a scope active, a changed file outside it that changed after the scope started (the files already changed then are recorded in the scope).
+
+The guard also refuses an inline script (`python -c`, `node -e`, a heredoc into an interpreter) that names one of keel's files and writes.
 
 ---
 
@@ -236,7 +283,7 @@ Only people edit `.keel/project.json`; the guard blocks Claude. Missing keys tak
 | `name` | folder name | Shown in the brief |
 | `mode` | `full` | `light` disables the scope guard, the dependency guard and the stop gate |
 | `decisions` | `docs/decisions` | Folder of records, questions and resolutions |
-| `state` | `docs/STATE.md` | State file holding the generated block |
+| `state` | `docs/STATE.md` | State file holding the generated block. A hand-written one is adopted with `keel state mark` |
 | `areas` | `P` platform, `D` product | `{ "<LETTER>": { "folder": "…", "about": "…" } }`. Order matters: ask about the first area first |
 | `legacyBelow` | `{}` | Per area, records up to this number may lack `Status:` and `Kind:` lines |
 | `owners` | `["owner"]` | Names that may accept product rules and answer product questions |
@@ -252,6 +299,7 @@ Only people edit `.keel/project.json`; the guard blocks Claude. Missing keys tak
 | `gateMaxBlocks` | `2` | Stop-gate blocks per session before it lets Claude stop and report |
 | `verify.quick`, `verify.full`, `verify.app` | `null` | The test commands (`keel verify`, the pre-push hook) and how to start the app |
 | `verify.lint`, `verify.types` | `null` | The quality gate: `keel verify` runs them after the tests and fails on the first failure |
+| `shared` | `[]` | Other repositories of the same product whose decisions code here may cite: `[{ "name": "web", "path": "../web" }]`. A path without a keel project is a warning, and citations it would resolve become warnings |
 | `pattern`, `stacks` | `null`, `[]` | Recorded for pattern packs; not used yet |
 
 Globs support `**`, `*`, `?` and `{a,b}`.

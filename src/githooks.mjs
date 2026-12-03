@@ -110,8 +110,9 @@ const ATTR_END = '# keel:end';
 
 /**
  * Merging keel's files: JSON stores through keel's driver (no conflict markers, colliding numbers
- * renumbered), the history as a union of lines, generated files kept as ours and rewritten by the
- * post-merge hook. .gitattributes is committed; the driver lives in .git/config, so every clone
+ * renumbered), the history as a union of lines, and the Markdown files keel writes into through the
+ * text driver: the team's parts merge like any text, keel's marked blocks are kept as ours and
+ * rewritten by the post-merge hook. .gitattributes is committed; the driver lives in .git/config, so every clone
  * runs `keel githooks install` once.
  */
 export function installMergeSupport(root, cli, generated) {
@@ -121,7 +122,7 @@ export function installMergeSupport(root, cli, generated) {
     ATTR_BEGIN,
     ...['questions.json', 'features.json', 'reviews.json', 'architecture.json'].map((f) => `${rel('.keel/' + f)} merge=keel`),
     `${rel('.keel/history.jsonl')} merge=union`,
-    ...generated.map((g) => `${rel(g)} merge=keel-generated`),
+    ...generated.map((g) => `${rel(g)} merge=keel-text`),
     ATTR_END,
   ].join('\n');
   const file = path.join(top, '.gitattributes');
@@ -133,8 +134,10 @@ export function installMergeSupport(root, cli, generated) {
   const set = (k, v) => execFileSync('git', ['config', k, v], { cwd: root });
   set('merge.keel.name', 'keel records (questions, features, reviews, architecture)');
   set('merge.keel.driver', `node "${cli}" hook git merge-driver %P %O %A %B`);
-  set('merge.keel-generated.name', 'keel generated files (rewritten after the merge)');
-  set('merge.keel-generated.driver', 'true');
+  set('merge.keel-text.name', 'keel Markdown files (the team\'s text merges; keel\'s blocks are rewritten after the merge)');
+  set('merge.keel-text.driver', `node "${cli}" hook git text-merge %P %O %A %B`);
+  // The driver of keel 0.10 kept the whole file as ours, which dropped the other branch's hand-written edits.
+  try { execFileSync('git', ['config', '--remove-section', 'merge.keel-generated'], { cwd: root, stdio: 'ignore' }); } catch {}
   return { gitattributes: path.relative(root, file) || '.gitattributes' };
 }
 
@@ -157,7 +160,7 @@ export function uninstallMergeSupport(root) {
       if (rest) fs.writeFileSync(file, rest + '\n'); else fs.rmSync(file);
     }
   }
-  for (const section of ['merge.keel', 'merge.keel-generated']) {
+  for (const section of ['merge.keel', 'merge.keel-text', 'merge.keel-generated']) {
     try { execFileSync('git', ['config', '--remove-section', section], { cwd: root, stdio: 'ignore' }); } catch {}
   }
 }

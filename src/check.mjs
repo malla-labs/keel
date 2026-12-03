@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { citedDecisions, citedQuestions, gitChanged, matchesAny, readJSON, walk, writeJSON } from './util.mjs';
-import { indexDecisions, loadDecisions } from './decisions.mjs';
+import { indexDecisions, loadDecisions, loadSharedDecisions } from './decisions.mjs';
+import { loadProject } from './config.mjs';
 import { loadQuestions, questionProblems, renderOpenQuestionsText } from './questions.mjs';
 import { featureProblems, linkProblem, loadFeatures } from './features.mjs';
 import { renderStateText } from './state.mjs';
@@ -51,6 +52,10 @@ export function check(project, { changed = false, strict = false } = {}) {
     }
   }
 
+  // Decisions of the product's other repositories, when this one cites them.
+  const shared = loadSharedDecisions(project, loadProject);
+  for (const name of shared.missing) warn('.keel/project.json shared', `${name}: no keel project at that path, so citations of its decisions are not checked here`);
+
   // Questions.
   const store = loadQuestions(project);
   for (const q of store.open) {
@@ -59,7 +64,7 @@ export function check(project, { changed = false, strict = false } = {}) {
   }
   const ids = store.open.map((q) => q.id);
   if (new Set(ids).size !== ids.length) err('.keel/questions.json', 'two open questions share a number');
-  if (fs.existsSync(paths.questions) && (!fs.existsSync(paths.openQuestions) || fs.readFileSync(paths.openQuestions, 'utf8') !== renderOpenQuestionsText(project))) {
+  if (fs.existsSync(paths.questions) && (!fs.existsSync(paths.openQuestions) || fs.readFileSync(paths.openQuestions, 'utf8') !== renderOpenQuestionsText(project, fs.readFileSync(paths.openQuestions, 'utf8')))) {
     err(rel(paths.openQuestions), 'is out of date with .keel/questions.json: run `keel render`');
   }
 
@@ -67,7 +72,7 @@ export function check(project, { changed = false, strict = false } = {}) {
   const features = loadFeatures(project);
   for (const p of featureProblems(features)) err('.keel/features.json', p);
   for (const [fid, f] of Object.entries(features)) {
-    for (const d of f.decisions ?? []) if (!byId.has(d)) err(`.keel/features.json ${fid}`, `cites decision ${d}, which does not exist`);
+    for (const d of f.decisions ?? []) if (!byId.has(d) && !shared.byId.has(d)) err(`.keel/features.json ${fid}`, `cites decision ${d}, which does not exist`);
     for (const [n, link] of Object.entries(f.links ?? {})) {
       if (!f.checks?.[n]) err(`.keel/features.json ${fid}#${n}`, 'links a test to a check that does not exist');
       const p = linkProblem(project, link);
@@ -82,7 +87,7 @@ export function check(project, { changed = false, strict = false } = {}) {
     if (text.includes('<!-- keel:state -->')) {
       const next = renderStateText(project, text);
       if (next !== text) { fs.writeFileSync(paths.state, next); refreshed = true; }
-    }
+    } else warn(rel(paths.state), 'has no keel block, so keel never updates it: run `keel state mark [--after HEADING]` to add one (the rest of the file stays yours)');
   }
 
   // A question named in code is a placeholder for an answer. Once answered, the code should cite the decision.
@@ -123,8 +128,8 @@ export function check(project, { changed = false, strict = false } = {}) {
   }
 
   function citeProblem(id, where) {
-    const r = byId.get(id);
-    if (!r) return err(where, `cites ${id}, which does not exist`);
+    const r = byId.get(id) ?? shared.byId.get(id)?.record;
+    if (!r) return shared.missing.length ? warn(where, `cites ${id}, which is not here; ${shared.missing.join(', ')} could not be read to check it`) : err(where, `cites ${id}, which does not exist`);
     if (r.status === 'proposed' && r.kind === 'product') err(where, `cites ${id}, a product rule the owner has not accepted`);
     if (r.status === 'superseded') warn(where, `cites ${id}, superseded by ${r.supersededBy}`);
   }
@@ -180,12 +185,13 @@ export function check(project, { changed = false, strict = false } = {}) {
   }
 
   const budget = baselineBudget(readJSON(paths.baseline, { files: {} }));
+  const used = new Map();
   const kept = errors.filter((e) => {
     const n = budget.get(e.key) ?? 0;
-    if (n > 0) { budget.set(e.key, n - 1); return false; }
+    if (n > 0) { budget.set(e.key, n - 1); used.set(e.key, (used.get(e.key) ?? 0) + 1); return false; }
     return true;
   });
-  return { errors: kept, warnings, refreshed, baselined: errors.length - kept.length, scanned: { code: codeFiles.length, tests: testFiles.length } };
+  return { errors: kept, warnings, refreshed, baselined: errors.length - kept.length, scanned: { code: codeFiles.length, tests: testFiles.length }, baselineUsed: used };
 }
 
 /** A key that survives line moves: the file, plus a short hash of the message and the offending line's text. */
@@ -214,6 +220,62 @@ export function baseline(project) {
   }
   writeJSON(project.paths.baseline, { note: 'Errors that existed when keel was adopted. Fix them over time; never edit by hand: run `keel baseline` to shrink it.', files });
   return { baselined: r.errors.length, files: Object.keys(files).length };
+}
+
+/** Baselined errors recorded, still present, and fixed since. */
+export function baselineStatus(project) {
+  const store = readJSON(project.paths.baseline, { files: {} });
+  let recorded = 0;
+  for (const hashes of Object.values(store.files ?? {})) for (const n of Object.values(hashes)) recorded += n;
+  const r = check(project);
+  const byFile = {};
+  for (const [k, n] of r.baselineUsed) { const f = k.slice(0, k.lastIndexOf('|')); byFile[f] = (byFile[f] ?? 0) + n; }
+  const left = r.baselined;
+  const top = Object.entries(byFile).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([file, n]) => ({ file, left: n }));
+  return { recorded, left, fixed: recorded - left, percentFixed: recorded ? Math.round(((recorded - left) / recorded) * 100) : 100, mostLeft: top };
+}
+
+/** Drops baselined errors that are fixed, so they cannot come back unnoticed. Never adds any. */
+export function shrinkBaseline(project) {
+  const store = readJSON(project.paths.baseline, { files: {} });
+  const r = check(project);
+  const files = {};
+  let before = 0;
+  for (const hashes of Object.values(store.files ?? {})) for (const n of Object.values(hashes)) before += n;
+  for (const [k, n] of r.baselineUsed) {
+    const i = k.lastIndexOf('|');
+    files[k.slice(0, i)] ??= {};
+    files[k.slice(0, i)][k.slice(i + 1)] = n;
+  }
+  writeJSON(project.paths.baseline, { ...store, files });
+  return { before, after: r.baselined, dropped: before - r.baselined };
+}
+
+/**
+ * Test files that cite nothing, each with the features it most likely tests: those whose files match it,
+ * else those whose folders share the longest path with it. The owner confirms; then `Covers:` is added.
+ */
+export function suggestCovers(project) {
+  const { cfg, root } = project;
+  const features = loadFeatures(project);
+  const tests = walk(root, cfg.ignore).filter((f) => matchesAny(f, cfg.tests.files));
+  const prefix = (g) => g.split('/').filter((_, i, a) => !a.slice(0, i + 1).some((s) => /[*?{]/.test(s))).join('/');
+  const shared = (a, b) => { let n = 0; const x = a.split('/'); const y = b.split('/'); while (n < x.length && n < y.length && x[n] === y[n]) n++; return n; };
+  const byFeature = {};
+  const unmatched = [];
+  for (const t of tests) {
+    if (readLines(root, t).some((l) => /\bCovers:/.test(l))) continue;
+    let hits = Object.entries(features).filter(([, f]) => matchesAny(t, f.files ?? [])).map(([id]) => id);
+    if (!hits.length) {
+      const dir = path.posix.dirname(t);
+      const scored = Object.entries(features).map(([id, f]) => [id, Math.max(0, ...(f.files ?? []).map((g) => shared(dir, prefix(g))))]);
+      const best = Math.max(0, ...scored.map(([, s]) => s));
+      if (best >= 2) hits = scored.filter(([, s]) => s === best).map(([id]) => id);
+    }
+    if (!hits.length) { unmatched.push(t); continue; }
+    for (const id of hits) (byFeature[id] ??= []).push(t);
+  }
+  return { uncited: Object.values(byFeature).flat().length + unmatched.length, byFeature, unmatched };
 }
 
 function readLines(root, f) {
