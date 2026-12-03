@@ -255,11 +255,31 @@ export function formatQuestion(q, level = 3) {
 /** Wraps a hand-kept open-questions file's list in keel's markers, so its header and footer are kept. */
 export function markOpenQuestions(project) {
   const file = project.paths.openQuestions;
-  const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (text.includes(Q_BEGIN)) return { added: false };
-  writeText(file, `${text.replace(/\n*$/, '\n')}\n${Q_BEGIN}\n${Q_END}\n`);
+  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  // A file keel wrote whole before markers existed: its body is keel's, not the team's. Keep only what
+  // comes before keel's note (the title). A file already marked on top of such a body loses that copy.
+  const note = text.indexOf(GENERATED_NOTE);
+  const begin = text.indexOf(Q_BEGIN);
+  let cleaned = false;
+  if (note !== -1 && (begin === -1 || note < begin)) {
+    const head = text.slice(0, note).replace(/\s*$/, '\n');
+    text = begin === -1 ? head : `${head}\n${text.slice(begin)}`;
+    cleaned = true;
+  }
+  const added = !text.includes(Q_BEGIN);
+  if (added) text = `${text.replace(/\n*$/, '\n')}\n${Q_BEGIN}\n${Q_END}\n`;
+  if (!added && !cleaned) return { added: false };
+  writeText(file, text);
   renderOpenQuestions(project);
-  return { added: true };
+  return { added, ...(cleaned ? { removedOldGeneratedBody: true } : {}) };
+}
+
+/** The open-questions text with keel's block taken out, or null when the file has no block. */
+export function outsideQuestionsBlock(text) {
+  const a = text.indexOf(Q_BEGIN);
+  const b = text.indexOf(Q_END);
+  if (a === -1 || b < a) return null;
+  return { before: text.slice(0, a), block: text.slice(a, b + Q_END.length), after: text.slice(b + Q_END.length) };
 }
 
 export function renderOpenQuestions(project) {

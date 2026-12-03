@@ -199,3 +199,17 @@ test('proposals: Claude proposes, the owner applies from their own terminal; the
   assert.equal(JSON.parse(read(dir, '.keel/project.json')).gate, 'enforce');
   assert.match((await keel(dir, ['propose', '--reason', 'x', '--', 'apply', 'p1'])).err, /cannot be proposed/);
 });
+
+test('sed -i: options and their arguments are never read as files; a file outside the repository is not judged', async () => {
+  const dir = await project(['--mode', 'full']);
+  await keel(dir, ['feature', 'add', 'pay.charge', '--title', 'Charges', '--files', 'src/pay/**']);
+  await keel(dir, ['scope', 'start', 'pay.charge']);
+  const bash = (command) => keel(dir, ['hook', 'guard'], JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command } }));
+  assert.equal((await bash("sed -i '' -e '3,4d' -e '6,434d' /tmp/elsewhere/OPEN_QUESTIONS.md")).code, 0);
+  assert.equal((await bash("sed -i.bak -e 's/a/b/' src/pay/a.ts")).code, 0);
+  const out = await bash("sed -i '' -e 's/a/b/' src/other/a.ts");
+  assert.equal(out.code, 2);
+  assert.match(out.err, /src\/other\/a\.ts is outside the scope/);
+  assert.doesNotMatch(out.err, /-e is outside/);
+  assert.equal((await bash("sed -i 's/a/b/' src/pay/a.ts src/other/b.ts")).code, 2);
+});

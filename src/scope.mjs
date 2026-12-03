@@ -5,6 +5,7 @@ import { fail, gitChanged, matchesAny, readJSON, today, writeJSON } from './util
 import { PROTECTED, snapshot } from './tamper.mjs';
 import { getFeature, list, loadFeatures, saveFeatures } from './features.mjs';
 import { indexDecisions, loadDecisions } from './decisions.mjs';
+import { outsideQuestionsBlock } from './questions.mjs';
 
 export function loadScope(project) {
   return readJSON(project.paths.scope, null);
@@ -113,7 +114,15 @@ export function judge(project, { rel, command, cwd, content }) {
 function judgeFile(project, scope, rel, content) {
   const { cfg, paths } = project;
   const generated = path.relative(project.root, paths.openQuestions).split(path.sep).join('/');
-  if (rel === generated) return { allow: false, reason: `${generated} is generated. Use \`keel question add\` or \`keel question answer\`.` };
+  if (rel === generated) {
+    // With keel's markers, the text outside them is the team's: an edit there is allowed. The block
+    // itself is keel's; \`keel check\` reports it out of date if anything else changes it.
+    const now = fs.existsSync(paths.openQuestions) ? outsideQuestionsBlock(fs.readFileSync(paths.openQuestions, 'utf8')) : null;
+    const after = content === undefined ? now : outsideQuestionsBlock(content);
+    if (!now || !after || after.block !== now.block) {
+      return { allow: false, reason: now ? `The block between <!-- keel:questions --> and <!-- /keel:questions --> in ${generated} is keel's. Edit the text outside it, or use \`keel question add\` / \`keel question answer\`.` : `${generated} is generated. Use \`keel question add\` or \`keel question answer\`, or run \`keel question mark\` to keep your own text around keel's block.` };
+    }
+  }
   if (rel === '.keel/project.json') {
     return { allow: false, reason: '.keel/project.json holds the rules that check your work; a change cannot edit its own checks. Ask the user to change it.' };
   }
@@ -159,9 +168,66 @@ export function shellCode(command) {
   return s;
 }
 
+/** Splits a shell command into simple commands, each a list of words with quotes removed. Heredoc bodies are skipped. */
+function simpleCommands(command) {
+  const src = String(command).replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, '$3');
+  const cmds = [[]];
+  let word = null;
+  const end = () => { if (word !== null) { cmds.at(-1).push(word); word = null; } };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'") { const j = src.indexOf("'", i + 1); word = (word ?? '') + src.slice(i + 1, j === -1 ? src.length : j); i = j === -1 ? src.length : j; }
+    else if (c === '"') {
+      let j = i + 1; let v = '';
+      for (; j < src.length && src[j] !== '"'; j++) { if (src[j] === '\\' && j + 1 < src.length) j++; v += src[j]; }
+      word = (word ?? '') + v; i = j;
+    } else if (c === '\\' && i + 1 < src.length) { word = (word ?? '') + src[++i]; }
+    else if (/[;&|\n()]/.test(c)) { end(); if (cmds.at(-1).length) cmds.push([]); }
+    else if (/\s/.test(c)) end();
+    else word = (word ?? '') + c;
+  }
+  end();
+  return cmds.filter((c) => c.length);
+}
+
+/**
+ * The files `sed -i` edits: every operand after the script. Options and their arguments are skipped
+ * (`-e SCRIPT`, `-f FILE`, `-i SUFFIX`, BSD's `-i ''`), so a flag is never read as a file.
+ */
+export function sedInPlaceTargets(command) {
+  const out = [];
+  for (let words of simpleCommands(command)) {
+    while (words.length && /^\w+=/.test(words[0])) words = words.slice(1);
+    if (!words.length || path.basename(words[0]) !== 'sed') continue;
+    let inPlace = false;
+    let scriptGiven = false;
+    const operands = [];
+    for (let i = 1; i < words.length; i++) {
+      const w = words[i];
+      if (w === '--') { operands.push(...words.slice(i + 1)); break; }
+      if (w === '-i' || w === '--in-place') {
+        inPlace = true;
+        // BSD sed takes the backup suffix as the next word; an empty word ('') can only be that.
+        if (words[i + 1] === '') i++;
+        continue;
+      }
+      if (/^-i./.test(w) || /^--in-place=/.test(w)) { inPlace = true; continue; }
+      if (w === '-e' || w === '-f' || w === '--expression' || w === '--file') { scriptGiven = true; i++; continue; }
+      if (/^--(?:expression|file)=/.test(w) || /^-[ef]./.test(w)) { scriptGiven = true; continue; }
+      if (/^-[A-Za-z]+$/.test(w)) { if (/i/.test(w)) inPlace = true; if (/[ef]$/.test(w)) { scriptGiven = true; i++; } continue; }
+      if (w.startsWith('--')) continue;
+      operands.push(w);
+    }
+    if (!inPlace) continue;
+    out.push(...(scriptGiven ? operands : operands.slice(1)).filter((t) => t && t !== '/dev/null' && !t.startsWith('$')));
+  }
+  return out;
+}
+
 /** The files a shell command writes: redirects, tee, sed -i, cp and mv targets, after a leading `cd`. */
 export function writeTargets(command, cwd) {
   let base = cwd;
+  const raw = command;
   command = shellCode(command);
   const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/.exec(command);
   if (cd) base = path.resolve(cwd, cd[1].replace(/^["']|["']$/g, '').replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
@@ -169,7 +235,7 @@ export function writeTargets(command, cwd) {
   const add = (t) => { if (t && !t.startsWith('&') && t !== '/dev/null' && !t.startsWith('$') && !/^["']Q["']$/.test(t)) out.push(path.resolve(base, t.replace(/^["']|["']$/g, ''))); };
   for (const m of command.matchAll(/(?:^|[^<>&\d])>>?\s*(?!&)("[^"]+"|'[^']+'|[^\s;&|<>()]+)/g)) add(m[1]);
   for (const m of command.matchAll(/\btee\s+(?:-a\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)/g)) add(m[1]);
-  for (const m of command.matchAll(/\bsed\s+-i\S*(?:\s+''|\s+"")?\s+(?:-e\s+)?(?:'[^']*'|"[^"]*"|\S+)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)) add(m[1]);
+  for (const t of sedInPlaceTargets(raw)) out.push(path.resolve(base, t));
   for (const m of command.matchAll(/\b(?:cp|mv)\s+(?:-\w+\s+)*(?:"[^"]+"|'[^']+'|\S+)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)) add(m[1]);
   return out;
 }

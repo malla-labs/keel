@@ -62,7 +62,7 @@ Options take a value as the next argument or with `=` (`--area=S`). A repeated o
 
 ### `keel version` (or `--version`, `-v`)
 
-Prints the installed keel version. The session brief's first line shows it too (`keel 0.11.0 · <project> · …`).
+Prints the installed keel version. The session brief's first line shows it too (`keel 0.11.1 · <project> · …`).
 
 ### `keel rules [rules|questions|briefing]`
 
@@ -106,7 +106,7 @@ Creates `.keel/` and the docs skeleton in the current folder. Never overwrites a
 | `question add … --source WHERE` | What backs the recommendation (a decision, an adviser, a contract); rendered under the options. A product question may recommend no option: it renders "No recommendation: the owner decides". An engineering question recommends exactly one |
 | `question add … --section S` | Groups the question under `### S` in the open-questions file |
 | `question import --file F` | Imports questions kept by hand before keel: a JSON list (or `{ "questions": [...] }`) of `{ id, kind, question, blocks, options, default }` with optional `uid`, `asked`, `section`, `splitFrom` (the hand-kept number a split question came from), `source`, `feature`, `decision`. Numbers, uids and asked dates are kept; wording rules are not applied; nothing is imported if any item fails |
-| `question mark` | Adds keel's markers (`<!-- keel:questions -->` … `<!-- /keel:questions -->`) to the open-questions file: from then on keel rewrites only that block, and the header, footer and pointers around it are yours |
+| `question mark` | Adds keel's markers (`<!-- keel:questions -->` … `<!-- /keel:questions -->`) to the open-questions file: from then on keel rewrites only that block, and the header, footer and pointers around it are yours (the guard allows edits there, never inside the block). A file keel wrote whole before markers existed keeps only its title; run it again on a file marked by 0.11.0 to remove the old generated copy |
 
 `question add` options: `--kind`, `--question`, `--blocks`, `--option` (2 to 4, mark the recommended one with a leading `*`; typed labels such as `A)` are removed), `--default`, `--feature`, `--decision`, or all of it as `--json '{"kind":…,"options":["*…","…"]}'`.
 
