@@ -83,14 +83,14 @@ export function isHolder(project, holder) {
  * Returns the merged object and what was renumbered.
  */
 export function mergeStore(kind, base, ours, theirs) {
-  if (kind === 'questions' || kind === 'reviews') return mergeNumbered(kind, base, ours, theirs);
+  if (kind === 'questions' || kind === 'reviews' || kind === 'tickets') return mergeNumbered(kind, base, ours, theirs);
   if (kind === 'features') return mergeFeatures(base, ours, theirs);
   if (kind === 'architecture') return mergeArchitecture(base, ours, theirs);
   fail(`No merge for "${kind}".`);
 }
 
 function mergeNumbered(kind, base, ours, theirs) {
-  const key = kind === 'questions' ? 'open' : 'findings';
+  const key = kind === 'reviews' ? 'findings' : 'open';
   // Items are matched by their uid, which survives a renumber; items written before uids by their number.
   const k = (x) => (x.uid ? `u:${x.uid}` : `n:${x.id}`);
   const index = (list) => new Map((list ?? []).map((x) => [k(x), x]));
@@ -129,7 +129,7 @@ function mergeNumbered(kind, base, ours, theirs) {
     items.push(place(t));
   }
   const merged = { ...ours, lastId: Math.max(next, ours.lastId ?? 0, theirs.lastId ?? 0), [key]: items.sort((a, b) => a.id - b.id) };
-  if (kind === 'questions') {
+  if (kind === 'questions' || kind === 'tickets') {
     const closed = [...ourClosed];
     for (const c of theirs.closed ?? []) {
       if (closed.some((x) => k(x) === k(c))) continue;
@@ -159,9 +159,6 @@ function mergeFeatures(base, ours, theirs) {
     // Lists and maps both sides added to are joined.
     f.decisions = [...new Set([...(o.decisions ?? []), ...(t.decisions ?? [])])];
     f.files = [...new Set([...(o.files ?? []), ...(t.files ?? [])])];
-    const work = [...(o.work ?? [])];
-    for (const w of t.work ?? []) if (!work.some((x) => x.text === w.text)) work.push(w);
-    f.work = work;
     f.checks = { ...o.checks };
     f.links = { ...(o.links ?? {}) };
     let last = Math.max(o.lastCheck ?? 0, t.lastCheck ?? 0);
@@ -207,7 +204,7 @@ function mergeArchitecture(base, ours, theirs) {
 /** The kind of store a path is, for the merge driver. */
 export function storeKind(rel) {
   const name = path.basename(rel);
-  return { 'questions.json': 'questions', 'reviews.json': 'reviews', 'features.json': 'features', 'architecture.json': 'architecture' }[name] ?? null;
+  return { 'questions.json': 'questions', 'reviews.json': 'reviews', 'features.json': 'features', 'architecture.json': 'architecture', 'tickets.json': 'tickets' }[name] ?? null;
 }
 
 /** git merge driver entry: merges %O %A %B into %A. Returns the renumbered items, for the message. */

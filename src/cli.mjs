@@ -12,14 +12,16 @@ import { allowDeps, clearScope, judge, loadScope, startScope, widenScope } from 
 import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
 import { brief, markState, renderState, writeSummary } from './state.mjs';
 import { scan } from './scan.mjs';
-import { addFeatureTrailer, hooksStatus, installHooks, installMergeSupport, mergeSupportStatus, uninstallHooks, uninstallMergeSupport } from './githooks.mjs';
+import { addFeatureTrailer, addTrailer, hooksStatus, installHooks, installMergeSupport, mergeSupportStatus, uninstallHooks, uninstallMergeSupport } from './githooks.mjs';
 import { runMergeDriver } from './team.mjs';
 import { runTextMergeDriver } from './textmerge.mjs';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { init } from './init.mjs';
-import { coverage, fingerprint, formatProgress, logEvent, markVerified, progress } from './progress.mjs';
+import { coverage, fingerprint, logEvent, markVerified } from './proof.mjs';
+import { formatView, projectView } from './view.mjs';
 import { addFinding, formatFinding, loadReviews, openFindings, resolveFinding } from './reviews.mjs';
+import { addTicket, blockers, doneTicket, myDoing, pendingChecks, dropForAnswered, dropTicket, formatTicket, getTicket, loadTickets, migrateWork, promoteTicket, rankTicket, startTicket, stopTicket, ticketsForSupersede } from './tickets.mjs';
 import { formatVerify, runVerify, verifyRecord } from './verify.mjs';
 import { architecturePath, formatModules, loadArchitecture, renderArchitecture, setModule } from './architecture.mjs';
 
@@ -40,7 +42,8 @@ const HELP = `keel: decisions, questions, features and guards for a project.
                     --option TEXT --option '*RECOMMENDED' [--option ...] --default TEXT
                     [--feature F] [--decision ID] [--source WHERE] [--section S]   (or: --json '<object>')
                     (a product question may recommend nothing; --source says what backs the recommendation)
-  keel question answer <Q> --answer A|TEXT --by WHO [--quote TEXT] [--decision ID] [--work TEXT]
+  keel question answer <Q> --answer A|TEXT --by WHO [--quote TEXT] [--decision ID]
+                    [--work TEXT [--feature F] [--accept TEXT ...]]   (--work makes a ticket: ready with --accept, else a draft)
   keel question withdraw <Q> --reason WHY --by WHO   (replaced by better questions, or no longer needed)
   keel question list [--kind K]
   keel question import --file F   (questions kept by hand before keel: their numbers, uids and asked dates are kept)
@@ -48,7 +51,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel feature add <ID> --title T [--status S] [--files GLOBS] [--risk low|normal|high]
   keel feature check <ID> --add TEXT [--test 'FILE::TEST NAME']   (--test links an existing test, no edit needed)
   keel feature check <ID> --link N --test 'FILE::TEST NAME'
-  keel feature set <ID> [--status S] [--risk R] [--files GLOBS --reason WHY] [--decision IDS] [--remove-files GLOBS] [--remove-check N] [--done-work N]
+  keel feature set <ID> [--status S] [--risk R] [--files GLOBS --reason WHY] [--decision IDS] [--remove-files GLOBS] [--remove-check N]
   keel feature verified <ID> --command CMD [--evidence TEXT ...]   (record a passing verification; needs a test per check and a clean check)
   keel feature verified <ID> --run [--full]   (keel runs verify.quick|full, lint, types itself and records the result)
   keel feature verified --stale --command CMD | --run   (verify again every feature whose files changed after its verification)
@@ -58,10 +61,17 @@ const HELP = `keel: decisions, questions, features and guards for a project.
                   [--where PATH:LINE] [--reason WHY]   (a finding from /keel:review, with the verifier's verdict)
   keel review resolve <R-n> --fixed WHAT | --answered WHY
   keel review list [--open] [--feature F]
+  keel ticket add <TITLE> [--kind task|bug|debt] [--feature F] [--accept TEXT ...] [--check F#N ...]
+                  [--from Q-n|R-n|T-n|ID] [--after T-n|Q-n ...] [--draft]   (ready with a feature and its proof, else a draft)
+  keel ticket promote <T-n> [--kind K] [--feature F] [--title T] [--accept TEXT ...] [--check F#N ...]   (draft → ready)
+  keel ticket start <T-n> [--take] | stop <T-n> | done <T-n>   (done is refused until its checks are tested and verified)
+  keel ticket drop <T-n> --reason WHY [--by OWNER]   (a ticket from an owner's answer is the owner's to drop)
+  keel ticket rank <T-n> <N|none>   (the order of work: the owner's, usually through a proposal)
+  keel ticket list [--feature F] [--status S] [--all] [--json] | show <T-n>
   keel module add <NAME> --about TEXT --files GLOBS [--uses MODULES] --decision ID   (a part of the architecture)
   keel module set <NAME> [--about TEXT] [--files GLOBS] [--uses MODULES] --decision ID
   keel module list                (modules, their files and what each may import; docs/ARCHITECTURE.md is generated)
-  keel progress [FEATURE] [--json]           (feature, scope and development progress)
+  keel state [FEATURE] [--json]   (work from tickets and proof from tests, per feature; what is next and what is blocked)
   keel scope start <FEATURE> [--files GLOBS] [--take] | widen <GLOB> --reason WHY | deps <DECISION> | clear | show
   keel check [--changed] [--strict] [--json]
   keel baseline                   (adopting keel: record today's errors so only new ones fail)
@@ -155,6 +165,9 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
       }
     }
     const project = loadProject();
+    // keel before 0.12 kept work from answers on each feature: it becomes draft tickets, once.
+    const migrated = migrateWork(project);
+    if (migrated.length) { logEvent(project, 'ticket.migrate', { tickets: migrated }); io.err(`keel: the features' work lists became draft tickets ${migrated.join(', ')}. Promote each with \`keel ticket promote\`.`); renderState(project); }
     switch (cmd) {
       case 'decision': {
         if (sub === 'next') { io.out(nextId(project, String(rest[0] ?? '').toUpperCase())); return 0; }
@@ -162,8 +175,10 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           const o = Object.fromEntries(Object.entries(opts).map(([k, v]) => [k, one(v, k)]));
           const r = newDecision(project, o);
           logEvent(project, 'decision.new', { id: r.id, kind: r.kind, status: r.status, ...(r.superseded ? { supersedes: r.superseded } : {}) });
+          const tickets = r.superseded ? ticketsForSupersede(project, r.superseded, r.id) : [];
+          for (const t of tickets) logEvent(project, 'ticket.add', { id: t, from: r.id, auto: true });
           renderState(project);
-          json({ ...r, file: path.relative(project.root, r.file) });
+          json({ ...r, file: path.relative(project.root, r.file), ...(tickets.length ? { tickets } : {}) });
           return 0;
         }
         if (sub === 'renumber') {
@@ -201,9 +216,15 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           return 0;
         }
         if (sub === 'answer') {
-          const o = Object.fromEntries(Object.entries(opts).map(([k, v]) => [k, one(v, k)]));
+          const o = Object.fromEntries(Object.entries(opts).filter(([k]) => k !== 'accept').map(([k, v]) => [k, one(v, k)]));
           const r = answerQuestion(project, rest[0], o);
           logEvent(project, 'question.answer', { id: r.id, by: o.by });
+          if (r.work) {
+            const t = addTicket(project, { title: r.work.text, feature: r.work.feature, from: `Q-${r.id}`, accept: opts.accept, draft: !opts.accept });
+            logEvent(project, 'ticket.add', { id: t.id, from: `Q-${r.id}`, status: t.status, auto: true });
+            for (const ref of t.added ?? []) logEvent(project, 'feature.check', { feature: ref.split('#')[0], ref, ticket: t.id });
+            r.ticket = t.id;
+          }
           json(r);
           renderState(project);
           return 0;
@@ -265,12 +286,12 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           // Each feature is judged on its own, so one with a missing test does not hide which others were recorded.
           r = { verified: [], failed: [] };
           for (const fid of stale) {
-            try { markVerified(project, fid, o.command, result, evidence); r.verified.push(fid); logEvent(project, 'feature.verified', { feature: fid, command: o.command, stale: true, ...(opts.run ? { ran: true } : {}) }); }
+            try { markVerified(project, fid, o.command, result, evidence, pendingChecks(project)); r.verified.push(fid); logEvent(project, 'feature.verified', { feature: fid, command: o.command, stale: true, ...(opts.run ? { ran: true } : {}) }); }
             catch (e) { if (!(e instanceof KeelError)) throw e; r.failed.push({ feature: fid, problem: e.message }); }
           }
           if (r.failed.length) { renderState(project); json(r); return 1; }
         } else if (sub === 'verified') {
-          r = markVerified(project, id, o.command, check(project), evidence);
+          r = markVerified(project, id, o.command, check(project), evidence, pendingChecks(project));
           logEvent(project, 'feature.verified', { feature: id, command: r.verified.command, ...(opts.run ? { ran: true } : {}), ...(evidence.length ? { evidence } : {}) });
         }
         else if (sub === 'show') { json({ id, ...getFeature(loadFeatures(project), id) }); return 0; }
@@ -305,14 +326,82 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
       }
       case 'review': {
         const o = Object.fromEntries(Object.entries(opts).map(([k, v]) => [k, one(v, k)]));
-        if (sub === 'add') { const r = addFinding(project, o); logEvent(project, 'review.finding', { id: r.id, feature: o.feature, severity: o.severity, verdict: o.verdict }); renderState(project); json(r); return 0; }
-        if (sub === 'resolve') { const r = resolveFinding(project, rest[0], o); logEvent(project, 'review.resolve', r); renderState(project); json(r); return 0; }
+        if (sub === 'add') {
+          const r = addFinding(project, o);
+          logEvent(project, 'review.finding', { id: r.id, feature: o.feature, severity: o.severity, verdict: o.verdict });
+          // A confirmed important finding is work: a bug draft on the feature, promoted with its regression check.
+          if (o.severity === 'important' && r.status === 'open') {
+            const t = addTicket(project, { kind: 'bug', title: o.summary, feature: o.feature, from: r.id, draft: true });
+            logEvent(project, 'ticket.add', { id: t.id, from: r.id, status: t.status, auto: true });
+            r.ticket = t.id;
+          }
+          renderState(project);
+          json(r);
+          return 0;
+        }
+        if (sub === 'resolve') {
+          const r = resolveFinding(project, rest[0], o);
+          logEvent(project, 'review.resolve', r);
+          if (r.status === 'answered') {
+            const dropped = dropForAnswered(project, r.id, o.answered);
+            for (const t of dropped) logEvent(project, 'ticket.drop', { id: t, reason: `${r.id} answered`, auto: true });
+            if (dropped.length) r.dropped = dropped;
+          }
+          renderState(project);
+          json(r);
+          return 0;
+        }
         if (sub === 'list' || sub === undefined) {
           const all = opts.open ? openFindings(project, o.feature) : loadReviews(project).findings.filter((f) => !o.feature || f.feature === o.feature);
           io.out(all.length ? all.map(formatFinding).join('\n') : 'No review findings.');
           return 0;
         }
         break;
+      }
+      case 'ticket': {
+        const many = ['accept', 'check', 'after'];
+        const o = Object.fromEntries(Object.entries(opts).map(([k, v]) => [k, many.includes(k) ? v : one(v, k)]));
+        let r;
+        if (sub === 'add') {
+          r = addTicket(project, { ...o, title: o.title ?? rest[0] });
+          logEvent(project, 'ticket.add', { id: r.id, status: r.status, ...(o.feature ? { feature: o.feature } : {}), ...(o.from ? { from: o.from } : {}) });
+          for (const ref of r.added ?? []) logEvent(project, 'feature.check', { feature: ref.split('#')[0], ref, ticket: r.id });
+        } else if (sub === 'promote') {
+          r = promoteTicket(project, rest[0], o);
+          logEvent(project, 'ticket.promote', { id: r.id, checks: r.checks });
+          for (const ref of r.added ?? []) logEvent(project, 'feature.check', { feature: ref.split('#')[0], ref, ticket: r.id });
+        } else if (sub === 'start') {
+          r = startTicket(project, rest[0], { take: Boolean(opts.take), startScope, loadScope });
+          if (r.scopeStarted) logEvent(project, 'scope.start', { feature: r.feature, ticket: r.id, ...(opts.take ? { took: true } : {}) });
+          if (!r.already) logEvent(project, 'ticket.start', { id: r.id, feature: r.feature, ...(opts.take ? { took: true } : {}) });
+        } else if (sub === 'stop') {
+          r = stopTicket(project, rest[0]);
+          logEvent(project, 'ticket.stop', { id: r.id });
+        } else if (sub === 'done') {
+          r = doneTicket(project, rest[0]);
+          logEvent(project, 'ticket.done', { id: r.id, checks: r.checks });
+        } else if (sub === 'drop') {
+          r = dropTicket(project, rest[0], { reason: o.reason, by: o.by });
+          logEvent(project, 'ticket.drop', { id: r.id, reason: o.reason });
+        } else if (sub === 'rank') {
+          r = rankTicket(project, rest[0], rest[1]);
+          logEvent(project, 'ticket.rank', { id: r.id, rank: r.rank });
+        } else if (sub === 'show') {
+          const t = getTicket(project, rest[0]);
+          json({ ...t, blockedBy: blockers(project, t) });
+          return 0;
+        } else if (sub === 'list' || sub === undefined) {
+          const store = loadTickets(project);
+          const all = [...store.open, ...(opts.all || o.status === 'done' || o.status === 'dropped' ? store.closed : [])]
+            .filter((t) => (!o.feature || t.feature === o.feature) && (!o.status || t.status === o.status))
+            .sort((a, b) => a.id - b.id);
+          if (opts.json) { json(all.map((t) => ({ ...t, blockedBy: blockers(project, t, store) }))); return 0; }
+          io.out(all.length ? all.map((t) => { const b = blockers(project, t, store); return formatTicket(t, b.length ? `  waits on ${b.join(', ')}` : ''); }).join('\n') : 'No tickets.');
+          return 0;
+        } else break;
+        renderState(project);
+        json(r);
+        return 0;
       }
       case 'scope': {
         if (sub === 'start') { const r = startScope(project, rest[0], one(opts.files, 'files'), { take: Boolean(opts.take) }); logEvent(project, 'scope.start', { feature: r.feature, ...(opts.take ? { took: true } : {}) }); renderState(project); json(r); return 0; }
@@ -345,10 +434,15 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         io.out(lines.join('\n'));
         return 0;
       }
-      case 'progress': {
-        const p = progress(project);
-        if (opts.json) json(sub ? { ...p, features: p.features.filter((f) => f.id === sub) } : p);
-        else io.out(formatProgress(p, sub));
+      case 'progress':
+        // Removed in 0.12: kept one release so scripts keep working.
+        io.err('keel: `keel progress` is now `keel state`; it will be removed in 0.13.');
+      // falls through
+      case 'state': {
+        if (cmd === 'state' && sub === 'mark') { json(markState(project, { after: one(opts.after, 'after') })); return 0; }
+        const v = projectView(project);
+        if (opts.json) json(sub ? { ...v, features: v.features.filter((f) => f.id === sub) } : v);
+        else io.out(formatView(v, sub));
         return 0;
       }
       case 'scan':
@@ -401,11 +495,6 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         if (sub === 'set') { const r = setConfig(project, rest[0], rest[1]); logEvent(project, 'config.set', r); json(r); return 0; }
         if (sub === 'show' || sub === undefined) { json(showConfig(project, rest[0])); return 0; }
         break;
-      }
-      case 'state': {
-        if (sub !== 'mark') fail('Use `keel state mark [--after HEADING]`.');
-        json(markState(project, { after: one(opts.after, 'after') }));
-        return 0;
       }
       case 'adopted':
         logEvent(project, 'adopt.done', {});
@@ -578,6 +667,9 @@ function gitHook(kind, arg, io, extra = []) {
   if (kind === 'commit-msg') {
     const scope = loadScope(project);
     if (scope?.feature && addFeatureTrailer(arg, scope.feature)) io.err(`keel: added "Feature: ${scope.feature}" to the commit message.`);
+    // The ticket in progress: its history is then the commits that name it.
+    const t = myDoing(project)[0];
+    if (t && addTrailer(arg, 'Ticket', `T-${t.id}`)) io.err(`keel: added "Ticket: T-${t.id}" to the commit message.`);
     return 0;
   }
   if (cfg.mode === 'light' || cfg.gate === 'off') return 0;

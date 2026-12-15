@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 // what keel's CLI wrote and with the scope, so such a write is caught before the turn ends.
 
 /** Files under .keel/ that only the CLI writes. */
-export const PROTECTED = ['questions.json', 'scope.json', 'features.json', 'baseline.json', 'history.jsonl', 'reviews.json', 'architecture.json', 'proposals.json'];
+export const PROTECTED = ['questions.json', 'scope.json', 'features.json', 'baseline.json', 'history.jsonl', 'reviews.json', 'architecture.json', 'proposals.json', 'tickets.json'];
 
 const hash = (buf) => createHash('sha1').update(buf).digest('hex');
 // One key per file however it was reached (/var and /private/var on macOS are the same folder).

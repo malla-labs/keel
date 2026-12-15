@@ -33,7 +33,7 @@ test('an existing test can cover a check without being edited, and a vanished on
   await keel(dir, ['feature', 'add', 'booking.cancel', '--title', 'Cancel', '--status', 'built']);
   assert.match((await keel(dir, ['feature', 'check', 'booking.cancel', '--add', 'Early cancel refunds all', '--test', 'src/cancel.test.ts::nope'])).err, /has no test named "nope"/);
   assert.equal((await keel(dir, ['feature', 'check', 'booking.cancel', '--add', 'Early cancel refunds all', '--test', 'src/cancel.test.ts::refunds early'])).code, 0);
-  assert.deepEqual(JSON.parse((await keel(dir, ['progress', '--json'])).out).checks, { total: 1, covered: 1 });
+  assert.deepEqual(JSON.parse((await keel(dir, ['state', '--json'])).out).proof, { checks: 1, covered: 1 });
   write(dir, 'src/cancel.test.ts', "// Covers: x\ntest('renamed', () => {});\n");
   assert.match((await keel(dir, ['check'])).out, /booking\.cancel#1: linked test is gone/);
 });

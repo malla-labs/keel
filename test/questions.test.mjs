@@ -38,12 +38,12 @@ test('only an owner answers a product question; numbers are never reused', async
   assert.equal(JSON.parse(next.out).id, 2);
 });
 
-test('an answer with work lands on the feature and in the state', async () => {
+test('an answer with work becomes a ticket shown in the state', async () => {
   const dir = await project();
   await keel(dir, ['feature', 'add', 'booking.cancel', '--title', 'Cancel a booking']);
   await keel(dir, [...productQuestion, '--feature', 'booking.cancel']);
   await keel(dir, ['question', 'answer', '1', '--answer', 'A', '--by', 'owner', '--work', 'Add the 50% band to the refund calculator']);
-  assert.match(read(dir, 'docs/STATE.md'), /`booking.cancel`: Add the 50% band to the refund calculator \(Q-1, 2026-11-25\)/);
+  assert.match(read(dir, 'docs/STATE.md'), /### Drafts\n\n- T-1 Add the 50% band to the refund calculator \(`booking.cancel`\)/);
 });
 
 test('a hand edit of the generated file is caught by check', async () => {

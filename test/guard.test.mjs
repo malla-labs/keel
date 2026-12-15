@@ -170,7 +170,7 @@ test('a git worktree without its own .keel/ is not the project of the checkout a
   assert.match(brief.out, /Commit \.keel\/ and keel's docs/);
   // A plain subfolder of the project still finds it.
   write(dir, 'src/sub/b.ts', '');
-  assert.equal((await keel(path.join(dir, 'src/sub'), ['progress'])).code, 0);
+  assert.equal((await keel(path.join(dir, 'src/sub'), ['state'])).code, 0);
 });
 
 test('proposals: Claude proposes, the owner applies from their own terminal; the guard refuses apply and config set', async () => {

@@ -10,7 +10,7 @@ import { loadProject } from './config.mjs';
 // Claude's guard refuses `keel apply`, `keel reject` and `keel config set`, so the approval is the owner's.
 
 const EMPTY = { lastId: 0, open: [], closed: [] };
-const PROPOSABLE = ['config', 'scope', 'question', 'decision', 'feature', 'module', 'review', 'summary'];
+const PROPOSABLE = ['config', 'scope', 'question', 'decision', 'feature', 'module', 'review', 'summary', 'ticket'];
 
 function file(project) {
   return path.join(project.paths.keel, 'proposals.json');
@@ -55,7 +55,7 @@ export function formatProposals(project) {
 }
 
 /** Only an owner applies: on a team (owners with emails) the git identity must be an owner's. */
-function requireOwnerIdentity(project, act) {
+export function requireOwnerIdentity(project, act) {
   const owners = project.cfg.owners.map(parseOwner);
   if (!owners.some((o) => o.email)) return owners[0].name;
   const me = gitIdentity(project.root);

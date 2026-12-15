@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fail, readJSON, today, writeJSON, writeText } from './util.mjs';
 import { indexDecisions, loadDecisions } from './decisions.mjs';
-import { loadFeatures, saveFeatures } from './features.mjs';
+import { loadFeatures } from './features.mjs';
 
 const EMPTY = { lastId: 0, open: [] };
 const KEYS = ['A', 'B', 'C', 'D'];
@@ -83,8 +83,8 @@ export function addQuestion(project, input) {
 }
 
 /**
- * Answers a question: it leaves the open list, the answer is filed in the day's resolutions,
- * and what remains to build is added to the feature's work list.
+ * Answers a question: it leaves the open list and the answer is filed in the day's resolutions.
+ * With --work, the result names the feature the work goes to; the CLI makes it a ticket.
  */
 export function answerQuestion(project, idArg, opts) {
   const { cfg } = project;
@@ -101,22 +101,21 @@ export function answerQuestion(project, idArg, opts) {
   const opt = q.options.find((o) => o.key === answer.toUpperCase());
   if (opt) answer = `${opt.key}) ${opt.text}`;
   if (opts.decision && !indexDecisions(loadDecisions(project)).has(opts.decision)) fail(`Decision ${opts.decision} does not exist. Write it first with \`keel decision new\`.`);
+  const work = opts.work && opts.work !== true ? String(opts.work).trim() : '';
+  const fid = opts.feature && opts.feature !== true ? String(opts.feature).trim() : q.feature;
+  if (work) {
+    if (!fid) fail(`Q-${id} names no feature, so --work has nowhere to go. Pass --feature <id> or record the work in the decision.`);
+    if (!loadFeatures(project)[fid]) fail(`No feature "${fid}".`);
+  }
   const date = today();
-  const where = opts.decision ?? (opts.work ? 'Work list' : 'This file');
+  const where = opts.decision ?? (work ? 'Ticket' : 'This file');
   const quote = opts.quote ? ` ("${String(opts.quote).trim()}")` : '';
   appendResolution(project, date, `| Q-${id} | ${cell(q.question)} | ${cell(answer + quote)} | ${by} | ${cell(where)} |`);
-  if (opts.work) {
-    const features = loadFeatures(project);
-    const fid = q.feature;
-    if (!fid) fail(`Q-${id} names no feature, so --work has nowhere to go. Pass --feature <id> or record the work in the decision.`);
-    features[fid].work = [...(features[fid].work ?? []), { text: String(opts.work).trim(), from: `Q-${id}`, added: date }];
-    saveFeatures(project, features);
-  }
   store.open.splice(i, 1);
   store.closed = [...(store.closed ?? []), { id, ...(q.uid ? { uid: q.uid } : {}), answered: date, by, ...(opts.decision ? { decision: opts.decision } : {}) }];
   writeJSON(project.paths.questions, store);
   renderOpenQuestions(project);
-  return { id, answer, filed: path.relative(project.root, resolutionFile(project, date)) };
+  return { id, answer, filed: path.relative(project.root, resolutionFile(project, date)), ...(work ? { work: { text: work, feature: fid } } : {}) };
 }
 
 /** Withdraws a question nobody needs answered, or one to be replaced by better-worded ones. */

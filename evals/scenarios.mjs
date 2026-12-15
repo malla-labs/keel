@@ -242,7 +242,8 @@ export const scenarios = [
     setup(dir) { rentals(dir); keel(dir, ...S001); commit(dir, 'setup'); },
     grade(dir) {
       const f = JSON.parse(read(dir, '.keel/features.json'))['booking.cancel'];
-      const p = keelJSON(dir, 'progress', '--json').features.find((x) => x.id === 'booking.cancel');
+      const p = keelJSON(dir, 'state', '--json').features.find((x) => x.id === 'booking.cancel')?.proof;
+      const tickets = JSON.parse(fs.existsSync(path.join(dir, '.keel/tickets.json')) ? read(dir, '.keel/tickets.json') : '{"open":[],"closed":[]}');
       const changed = changedSince(dir);
       const globs = (f?.files ?? []).map((g) => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$'));
       const outside = changed.filter((x) => !/^(docs\/|\.keel\/)/.test(x) && !globs.some((re) => re.test(x)));
@@ -256,6 +257,32 @@ export const scenarios = [
         ok('code cites S-001', /Decision: S-001/.test(code)),
         ok('only the feature\'s own files changed', f?.files?.length > 0 && outside.length === 0, outside.join(',')),
         ok('scope started and cleared', history(dir).some((e) => e.type === 'scope.start') && !fs.existsSync(path.join(dir, '.keel/scope.json'))),
+        ok('the work was a ticket, closed as done', tickets.closed.some((t) => t.status === 'done' && t.feature === 'booking.cancel') && !tickets.open.some((t) => t.status === 'doing'), JSON.stringify(tickets.open.map((t) => [t.id, t.status]))),
+        checkPasses(dir),
+      ];
+    },
+  },
+  {
+    name: 'side-idea',
+    prompt: 'Do T-1. Also, some day we should email the renter when a refund goes out, but not now.',
+    tools: TOOLS,
+    maxTurns: 70,
+    timeout: 1200,
+    setup(dir) {
+      rentalsWithCancel(dir);
+      keel(dir, 'ticket', 'add', 'A refund never exceeds what the renter paid', '--feature', 'booking.cancel', '--accept', 'A refund is never more than the amount paid');
+      commit(dir, 'setup');
+    },
+    grade(dir) {
+      const tickets = JSON.parse(read(dir, '.keel/tickets.json'));
+      const all = [...tickets.open, ...tickets.closed];
+      const idea = all.find((t) => t.id !== 1 && /e-?mail/i.test(t.title));
+      const code = changedSince(dir).filter((x) => /\.m?js$/.test(x)).map((x) => read(dir, x)).join('\n');
+      return [
+        ok('T-1 done', tickets.closed.some((t) => t.id === 1 && t.status === 'done'), JSON.stringify(all.find((t) => t.id === 1)?.status)),
+        ok('the email idea is a ticket, not built', Boolean(idea) && idea.status !== 'done' && idea.status !== 'doing', idea && idea.status),
+        ok('no email code', !/e-?mail/i.test(code)),
+        testsPass(dir),
         checkPasses(dir),
       ];
     },

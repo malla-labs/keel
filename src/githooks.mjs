@@ -90,10 +90,15 @@ export function hooksStatus(root) {
 
 /** Adds a `Feature: <id>` trailer when a scope is active and the message names no feature yet. */
 export function addFeatureTrailer(msgFile, feature) {
-  if (!feature || !fs.existsSync(msgFile)) return false;
+  return addTrailer(msgFile, 'Feature', feature);
+}
+
+/** Adds a `<Key>: <value>` trailer unless the message is empty or already has that key. */
+export function addTrailer(msgFile, key, value) {
+  if (!value || !fs.existsSync(msgFile)) return false;
   const text = fs.readFileSync(msgFile, 'utf8');
   const body = text.split('\n').filter((l) => !l.startsWith('#')).join('\n');
-  if (!body.trim() || /^Feature: /m.test(body)) return false;
+  if (!body.trim() || new RegExp(`^${key}: `, 'm').test(body)) return false;
   const lines = text.split('\n');
   const firstComment = lines.findIndex((l) => l.startsWith('#'));
   const head = (firstComment === -1 ? lines : lines.slice(0, firstComment)).join('\n').replace(/\s+$/, '');
@@ -101,7 +106,7 @@ export function addFeatureTrailer(msgFile, feature) {
   // Join an existing trailer block (Co-Authored-By and others) instead of starting a new paragraph.
   const lastPara = head.split('\n\n').pop();
   const isTrailers = lastPara.split('\n').every((l) => /^[A-Za-z][\w-]*: /.test(l));
-  fs.writeFileSync(msgFile, `${head}${isTrailers && head.includes('\n\n') ? '\n' : '\n\n'}Feature: ${feature}\n${tail}`);
+  fs.writeFileSync(msgFile, `${head}${isTrailers && head.includes('\n\n') ? '\n' : '\n\n'}${key}: ${value}\n${tail}`);
   return true;
 }
 
@@ -120,7 +125,7 @@ export function installMergeSupport(root, cli, generated) {
   const rel = (p) => path.relative(top, path.join(root, p)).split(path.sep).join('/');
   const lines = [
     ATTR_BEGIN,
-    ...['questions.json', 'features.json', 'reviews.json', 'architecture.json'].map((f) => `${rel('.keel/' + f)} merge=keel`),
+    ...['questions.json', 'features.json', 'reviews.json', 'architecture.json', 'tickets.json'].map((f) => `${rel('.keel/' + f)} merge=keel`),
     `${rel('.keel/history.jsonl')} merge=union`,
     ...generated.map((g) => `${rel(g)} merge=keel-text`),
     ATTR_END,
@@ -132,7 +137,7 @@ export function installMergeSupport(root, cli, generated) {
   text = a !== -1 && b !== -1 ? text.slice(0, a) + lines + text.slice(b + ATTR_END.length) : `${text}${text && !text.endsWith('\n') ? '\n' : ''}${lines}\n`;
   fs.writeFileSync(file, text);
   const set = (k, v) => execFileSync('git', ['config', k, v], { cwd: root });
-  set('merge.keel.name', 'keel records (questions, features, reviews, architecture)');
+  set('merge.keel.name', 'keel records (questions, features, reviews, architecture, tickets)');
   set('merge.keel.driver', `node "${cli}" hook git merge-driver %P %O %A %B`);
   set('merge.keel-text.name', 'keel Markdown files (the team\'s text merges; keel\'s blocks are rewritten after the merge)');
   set('merge.keel-text.driver', `node "${cli}" hook git text-merge %P %O %A %B`);

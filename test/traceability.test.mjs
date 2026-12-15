@@ -89,7 +89,7 @@ test('an open important review finding blocks "built" until it is resolved; reje
   const r = await add(['--severity', 'important', '--verdict', 'confirmed', '--summary', 'A new code resets the wrong-try count']);
   assert.equal(JSON.parse(r.out).id, 'R-2');
 
-  assert.match((await keel(dir, ['progress', 'auth.email'])).out, /open findings R-2/);
+  assert.match((await keel(dir, ['state', 'auth.email'])).out, /open findings R-2/);
   assert.match((await keel(dir, ['feature', 'set', 'auth.email', '--status', 'built'])).err, /open review finding R-2/);
   assert.match((await keel(dir, ['review', 'resolve', 'R-2'])).err, /exactly one of --fixed/);
   assert.equal((await keel(dir, ['review', 'resolve', 'R-2', '--fixed', 'Limit 5 requests per hour'])).code, 0);
@@ -143,7 +143,7 @@ test('a verification stays current when keel rewrites its own docs, and --remove
   assert.equal((await keel(dir, productQuestion)).code, 0);
   const set = await keel(dir, ['feature', 'set', 'pay.connect', '--status', 'built']);
   assert.equal(set.code, 0, set.err);
-  assert.doesNotMatch((await keel(dir, ['progress', 'pay.connect'])).out, /stale/);
+  assert.doesNotMatch((await keel(dir, ['state', 'pay.connect'])).out, /stale/);
 
   assert.equal((await keel(dir, ['feature', 'set', 'pay.connect', '--remove-files', 'docs/**'])).code, 0);
   assert.deepEqual(JSON.parse(read(dir, '.keel/features.json'))['pay.connect'].files, ['src/pay/**']);

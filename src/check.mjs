@@ -7,6 +7,9 @@ import { loadProject } from './config.mjs';
 import { loadQuestions, questionProblems, renderOpenQuestionsText } from './questions.mjs';
 import { featureProblems, linkProblem, loadFeatures } from './features.mjs';
 import { renderStateText } from './state.mjs';
+import { ticketProblems } from './tickets.mjs';
+import { coverage } from './proof.mjs';
+import { loadScope } from './scope.mjs';
 import { architecturePath, boundaryProblems, loadArchitecture, moduleOf, renderArchitectureText } from './architecture.mjs';
 
 const COVERS_RE = /\bCovers:\s*([^\n*]+)/g;
@@ -79,6 +82,9 @@ export function check(project, { changed = false, strict = false } = {}) {
       if (p) err(`.keel/features.json ${fid}#${n}`, `linked test is gone: ${p}`);
     }
   }
+
+  // Tickets: links that point at nothing, a done ticket whose proof is gone, work in progress outside its scope.
+  for (const e of ticketProblems(project, { scope: loadScope(project), cov: coverage(project) })) err(e.where, e.message);
 
   // State file block: generated, so it is refreshed here rather than reported (its progress follows the tests).
   let refreshed = false;

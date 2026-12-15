@@ -22,9 +22,10 @@ Everything keel does, by part. For how to use it day to day, read [GUIDE.md](GUI
 | `/keel:adopt [folder]` | Teaching keel an existing project | `keel scan`, reads docs, subagents per area on large repos, one confirmation, then summary, features, checks linked to existing tests, rules as proposed records, questions; `keel adopted`; baseline. Changes no code |
 | `/keel:decide <rule>` | Someone states a rule, number, limit, policy or choice | Searches records and questions, says what changes, writes or supersedes the record with the quote, opens questions for gaps, runs `keel check` |
 | `/keel:ask <what is blocked>` | A product answer is needed | Answers engineering questions itself; stores product questions in the pattern; builds the reversible default |
-| `/keel:answer <Q> <answer>` | The owner answers | Writes the decision if the answer is a rule, files the answer, adds work to the feature |
-| `/keel:state [feature]` | "Where are we?", "how far along?", "what's next?" | `keel progress` output, what blocks each feature in progress, open work |
-| `/keel:feature <id> [what]` | Building or changing a feature | Register, checks, decisions, scope, one test per check, verify, review, close |
+| `/keel:answer <Q> <answer>` | The owner answers | Writes the decision if the answer is a rule, files the answer, turns what remains to build into a ticket |
+| `/keel:state [feature]` | "Where are we?", "how far along?", "what's next?" | `keel state` output (work and proof per feature, next up, blocked), what blocks the tickets, what waits for the owner |
+| `/keel:feature <T-n \| id> [what]` | Building, changing or fixing something | The ticket and its acceptance lines (they become checks), decisions, `ticket start` (the scope), one test per check, verify, review, `ticket done` |
+| `/keel:ticket [add\|promote\|list\|drop]` | Something to do that is not the work in hand; the backlog | Captures drafts, promotes them with acceptance lines, lists what is next and blocked, drops with a reason; the rank goes to the owner as a proposal |
 | `/keel:verify [quick\|full]` | Before saying "done", a commit or a PR | `keel check --changed`, `keel verify` (tests, lint, types), the app; a fix loop of at most three rounds; records `feature verified --run` with evidence keel produced |
 | `/keel:review [quick\|deep] [base]` | Before a commit or PR | Fresh-context reviewers, a separate verifier, only confirmed findings |
 
@@ -100,7 +101,7 @@ Creates `.keel/` and the docs skeleton in the current folder. Never overwrites a
 | Command | Effect |
 |---|---|
 | `question add …` | Validates against the pattern, numbers it (never reused), stores it, renders `OPEN_QUESTIONS.md` and the state |
-| `question answer <Q> --answer A\|TEXT --by WHO [--quote] [--decision ID] [--work TEXT]` | Product questions need an owner. A letter expands to the option's text. Files a row in `RESOLUTIONS_<date>.md`; `--work` adds an item to the question's feature |
+| `question answer <Q> --answer A\|TEXT --by WHO [--quote] [--decision ID] [--work TEXT [--feature F] [--accept TEXT ...]]` | Product questions need an owner. A letter expands to the option's text. Files a row in `RESOLUTIONS_<date>.md`; `--work` makes a ticket from the answer on the question's feature (or `--feature`): ready with `--accept` lines, else a draft |
 | `question withdraw <Q> --reason WHY --by WHO` | Removes a question that is no longer needed or is replaced; files it as withdrawn |
 | `question list [--kind K]` | Prints open questions in the pattern |
 | `question add … --source WHERE` | What backs the recommendation (a decision, an adviser, a contract); rendered under the options. A product question may recommend no option: it renders "No recommendation: the owner decides". An engineering question recommends exactly one |
@@ -116,7 +117,7 @@ Creates `.keel/` and the docs skeleton in the current folder. Never overwrites a
 |---|---|
 | `feature add <ID> --title T [--status S] [--files GLOBS]` | Ids are lowercase words joined by dots (`booking.cancel`). Status: `planned` (default), `building`, `built`, `mocked`, `dropped` |
 | `feature check <ID> --add TEXT` | Adds a numbered check. Numbers are never reused |
-| `feature set <ID> [--status] [--title] [--files --reason] [--remove-files GLOBS] [--decision IDS] [--remove-check N] [--done-work N]` | `--files` and `--decision` add to the lists; `--remove-files` drops globs the feature owns; `--remove-check` drops the check and its test link (and a link whose check is already gone); adding files to a feature that already has some needs `--reason` and is logged as `feature.files`. `--status built` is refused until every check has a test, the verification is current, and each of the feature's decisions is cited (`Decision: <ID>`) in its code |
+| `feature set <ID> [--status] [--title] [--files --reason] [--remove-files GLOBS] [--decision IDS] [--remove-check N]` | `--files` and `--decision` add to the lists; `--remove-files` drops globs the feature owns; `--remove-check` drops the check and its test link (and a link whose check is already gone); adding files to a feature that already has some needs `--reason` and is logged as `feature.files`. `--status built` is refused until every check has a test, the verification is current, and each of the feature's decisions is cited (`Decision: <ID>`) in its code |
 | `feature list` / `feature show <ID>` | List, or one feature as JSON |
 
 ### Linking existing tests
@@ -139,7 +140,7 @@ Marks the end of an adoption in the history. The weekly table counts only what h
 
 Also writes keel's block in `.gitattributes`: the JSON stores merge through keel's driver, `history.jsonl` as a union, and the Markdown files keel writes into (the state file, `OPEN_QUESTIONS.md`, `ARCHITECTURE.md`) through `keel-text`: the team's text merges like any file and conflicts as usual, while keel's marked blocks are kept as ours and rewritten by `post-merge`. A file keel writes whole (no markers) is kept as ours. Rerun `install` after upgrading from 0.10, whose driver kept the whole state file as ours.
 
-Installs `pre-commit` (`keel hook git pre-commit`: `check --changed`), `commit-msg` (adds `Feature: <id>` when a scope is active) and `pre-push` (`check`, then `verify.quick`) into `core.hooksPath` or `.git/hooks`. Each is a marked block placed first in the hook file, so an existing hook's `exit 0` cannot skip it; uninstall removes only the block and deletes a file left empty. The block finds `keel` on PATH, else the CLI that installed it; without either it prints a note and lets git go on. `gate` decides: `enforce` blocks (exit 1), `observe` prints, `off` skips.
+Installs `pre-commit` (`keel hook git pre-commit`: `check --changed`), `commit-msg` (adds `Feature: <id>` when a scope is active, and `Ticket: T-<n>` when you hold a ticket in progress) and `pre-push` (`check`, then `verify.quick`) into `core.hooksPath` or `.git/hooks`. Each is a marked block placed first in the hook file, so an existing hook's `exit 0` cannot skip it; uninstall removes only the block and deletes a file left empty. The block finds `keel` on PATH, else the CLI that installed it; without either it prints a note and lets git go on. `gate` decides: `enforce` blocks (exit 1), `observe` prints, `off` skips.
 
 ### `keel feature verified <ID> --command CMD [--evidence TEXT ...]`
 
@@ -188,23 +189,44 @@ Review findings are records, like decisions and questions. `/keel:review` writes
 | `review resolve R-n --fixed WHAT \| --answered WHY` | Closes an open finding: fixed, or kept with a reason |
 | `review list [--open] [--feature F]` | Prints the findings |
 
-An open `important` finding blocks `feature set <id> --status built`. `keel progress` shows open findings per feature.
+An open `important` finding blocks `feature set <id> --status built`. A confirmed important finding opens a `bug` draft from it (`T-n` in the result); `review resolve --answered` drops that draft, and `ticket done` on it is refused while the finding is open. `keel state` shows open findings per feature.
 
-### `keel progress [FEATURE] [--json]`
+### `keel ticket …`
+
+Tickets are the work to do, `T-n`, in `.keel/tickets.json` (CLI only). They replace the features' work lists of keel before 0.12: the first `keel` command after the upgrade turns each item into a draft ticket (`ticket.migrate`).
+
+| Command | Effect |
+|---|---|
+| `ticket add <TITLE> [--kind task\|bug\|debt] [--feature F] [--accept TEXT ...] [--check F#N ...] [--from REF] [--after T-n\|Q-n ...] [--draft]` | Numbers the ticket (never reused). With a feature and its proof it is `ready`, and each `--accept` line becomes a check of the feature (the same text reuses the check); otherwise it is a `draft`, and the result lists what it lacks. `--from` names where it came from (`Q-n`, `R-n`, `T-n` or a decision id) |
+| `ticket promote <T-n> [--kind] [--feature] [--title] [--accept ...] [--check ...]` | Draft → ready, with what it lacked |
+| `ticket start <T-n> [--take]` | Ready → in progress (`doing`): the person in this session holds it and the feature's scope opens. Refused for a draft, for a ticket another person holds (unless `--take`), while a ticket it waits on is not done, while you hold another ticket in progress, and while another feature's scope is open |
+| `ticket stop <T-n>` | Puts your ticket in progress back to ready |
+| `ticket done <T-n>` | Closes your ticket in progress. Refused until every check it names has a test, the feature's verification is current, the finding it came from is resolved, and every ticket it waits on is done |
+| `ticket drop <T-n> --reason WHY [--by OWNER]` | Closes it undone. A ticket from an answer (`from Q-n`) needs `--by` an owner |
+| `ticket rank <T-n> <N\|none>` | The order of work, 1 first; the owner's act (Claude proposes it) |
+| `ticket list [--feature F] [--status S] [--all] [--json]` / `ticket show <T-n>` | Open tickets (with `--all` the closed ones too), each with what it waits on |
+
+Kinds and what makes them ready: a `task` names at least one acceptance line or existing check; a `bug` adds at least one acceptance line (the check its regression test cites); a `debt` adds none and names the existing checks it must keep passing. A ticket is **blocked**, computed and never stored, while a ticket it waits on (`--after T-n`) is open or a question it waits on (`--after Q-n`) is open. Next up is the ready, unblocked tickets by rank, then by number.
+
+Tickets are opened by keel too: `question answer --work` (from the answer), `review add` of a confirmed important finding (a bug draft from it), and `decision new --supersedes` (a draft on each feature citing the old record: bring its code to the new rule).
+
+### `keel state [FEATURE] [--json]`
+
+Two measures per feature, never blended into one percent:
 
 | Part | How it is computed |
 |---|---|
-| Feature percent | 80 × checks with a test / checks, + 10 if verified and not stale, + 10 if `built` |
-| Overall | The mean of the features' percents, `dropped` excluded |
-| Checks with a test | Checks cited by at least one `Covers:` in a test file |
+| Work | Tickets of the feature: done / (done + open ready or in progress), the blocked ones and what they wait on, drafts |
+| Proof | Checks with a test (cited by at least one `Covers:` or a linked test) / checks, and whether the verification is current, stale or missing |
+| In progress, next up, blocked, drafts | From the tickets, as above |
 | Scope | The active feature, when its scope started, files changed (git) inside the scope's globs, widenings |
-| Weekly | Per ISO week from the history log: features moved to `built`, checks added, decisions written, questions answered (the last 6 weeks) |
+| Weekly | Per ISO week from the history log: tickets done, features moved to `built`, checks added, decisions written (the last 6 weeks, after the last `keel adopted`) |
 
-`--json` gives all of it, plus the 8 most recent events.
+With FEATURE it lists the feature's checks without a test and its blocked tickets. `--json` gives all of it, plus the 8 most recent events. `keel progress` still answers in 0.12, as `keel state` with a note; it goes in 0.13.
 
 ### History log
 
-`.keel/history.jsonl`, one JSON event per line, written by the CLI only: `decision.new`, `decision.accept`, `question.add`, `question.answer`, `question.withdraw`, `feature.add`, `feature.check`, `feature.status` (with `from` and `to`), `feature.verified` (with `evidence`, or `stale: true`), `feature.link`, `review.finding`, `review.resolve`, `module.add`, `module.set`, `decision.renumber`, `summary.set`, `adopt.done`, `githooks.install`, `scope.start`, `scope.widen` (with the reason), `scope.deps`, `scope.clear`, `question.import`, `proposal.add`, `proposal.apply`, `proposal.reject`, `config.set`, `baseline.shrink`. Each has `at` (ISO time) and the ids involved.
+`.keel/history.jsonl`, one JSON event per line, written by the CLI only: `decision.new`, `decision.accept`, `question.add`, `question.answer`, `question.withdraw`, `feature.add`, `feature.check`, `feature.status` (with `from` and `to`), `feature.verified` (with `evidence`, or `stale: true`), `feature.link`, `feature.files`, `review.finding`, `review.resolve`, `module.add`, `module.set`, `decision.renumber`, `summary.set`, `adopt.done`, `githooks.install`, `scope.start`, `scope.widen` (with the reason), `scope.deps`, `scope.clear`, `question.import`, `proposal.add`, `proposal.apply`, `proposal.reject`, `config.set`, `baseline.shrink`, `ticket.add`, `ticket.promote`, `ticket.start`, `ticket.stop`, `ticket.done`, `ticket.drop`, `ticket.rank`, `ticket.migrate`. A check added from a ticket's acceptance line is a `feature.check` with the ticket's id. Each has `at` (ISO time) and the ids involved.
 
 ### `keel scope …`
 
@@ -242,12 +264,12 @@ A change only the owner makes, proposed by anyone and applied by the owner with 
 
 | Command | Effect |
 |---|---|
-| `propose --reason WHY -- <keel command>` | Stores the command as `p<n>` in `.keel/proposals.json` and prints what it changes. Proposable: `config set`, `scope`, `question`, `decision`, `feature`, `module`, `review`, `summary` |
+| `propose --reason WHY -- <keel command>` | Stores the command as `p<n>` in `.keel/proposals.json` and prints what it changes. Proposable: `config set`, `scope`, `question`, `decision`, `feature`, `module`, `review`, `summary`, `ticket` |
 | `proposals` | Each open proposal with its preview, reason and the command to apply it |
 | `apply p<n>` | Runs the command, closes the proposal and logs `proposal.apply` with who applied it. On a team (owners with emails) only an owner's git identity may apply |
 | `reject p<n> --reason WHY` | Closes it unapplied |
 
-Claude's guard refuses `keel apply`, `keel reject` and `keel config set`: the owner runs them in their own terminal.
+Claude's guard refuses `keel apply`, `keel reject`, `keel config set` and `keel ticket rank`: the owner runs them in their own terminal.
 
 ### `keel config show [KEY] | set KEY VALUE`
 
@@ -343,13 +365,23 @@ Status values: `proposed (<who>, <date>)`, `accepted (<who>, <date>)`, `supersed
 ```json
 { "booking.cancel": { "title": "Cancel a booking", "status": "building", "decisions": ["S-001"],
   "checks": { "1": "More than 48h before pickup refunds 100%" }, "lastCheck": 1,
-  "files": ["src/bookings/**"], "work": [ { "text": "…", "from": "Q-12", "added": "2026-11-25" } ],
-  "added": "2026-11-25" } }
+  "files": ["src/bookings/**"], "added": "2026-11-25" } }
 ```
+
+### tickets.json
+
+```json
+{ "lastId": 14, "open": [ { "id": 14, "uid": "3f9a1c2e", "kind": "task", "title": "Refund half between 24 and 48 hours",
+  "status": "doing", "feature": "booking.cancel", "checks": ["booking.cancel#3"], "from": "Q-12", "after": ["T-9"],
+  "holder": { "by": "Ana <ana@x.io>", "since": "2026-11-25" }, "rank": 1, "by": "Ana <ana@x.io>", "added": "2026-11-25", "started": "2026-11-25" } ],
+  "closed": [ { "id": 9, "status": "done", "done": "2026-11-24", "…": "…" } ] }
+```
+
+Open tickets are `draft`, `ready` or `doing`; closed ones `done` (with `done`) or `dropped` (with `dropped: { reason, by, at }`). A draft may keep `accept`: its acceptance lines, made checks when it is promoted.
 
 ### State block
 
-`keel render`, `keel check` and every changing command rewrite the text between `<!-- keel:state -->` and `<!-- /keel:state -->` in the state file: the overall progress, a features table (status, progress bar, checks with a test, verified, open work, decisions), work from answers, and what waits for the owner. Everything outside the markers is yours.
+`keel render`, `keel check` and every changing command rewrite the text between `<!-- keel:state -->` and `<!-- /keel:state -->` in the state file: work and proof for the whole project, a features table (status, work from tickets, checks with a test, verified, decisions), the tickets in progress, next up, blocked and drafts, and what waits for the owner. Everything outside the markers is yours.
 
 ---
 
@@ -360,7 +392,8 @@ Status values: `proposed (<who>, <date>)`, `accepted (<who>, <date>)`, `supersed
 | Records | File name and title ids differ; id in the wrong area folder; duplicate id; bad or missing `Status:`/`Kind:` (unless legacy); superseded by a missing record; a superseding record that never names the old one | |
 | Questions | Missing parts of the pattern; wrong option keys; not exactly one recommended; unknown feature or decision; number above `lastId`; duplicate numbers; `OPEN_QUESTIONS.md` out of date | |
 | Features | Bad id or status; no title; a cited decision that does not exist | |
-| State | — (the generated block is refreshed in place, so progress stays current) | |
+| Tickets | Bad kind or status; a number shared or above `lastId`; a ticket in the wrong list; a feature, check, `from` or `after` that does not exist; a ready ticket with no feature; your ticket in progress while its feature's scope is not open; a done ticket whose check no longer has a test | |
+| State | — (the generated block is refreshed in place, so work and proof stay current) | |
 | Architecture | An import across modules that `uses` does not allow; `ARCHITECTURE.md` out of date | A code file in no module |
 | Code | `Decision: <ID>` that does not exist, or a proposed product rule (every id in a `Decision: A, B` list counts) | Cites a superseded rule; a comment names a `Q-n` that is answered, withdrawn or never asked (only comments are read, so `"Q-7"` in a string is ignored) |
 | Tests | A case that cites nothing (by `tests.require`); `Covers:` naming a missing feature, check or decision | A check of a `building`/`built` feature with no test, or more than one |
@@ -372,7 +405,7 @@ Status values: `proposed (<who>, <date>)`, `accepted (<who>, <date>)`, `supersed
 | Call | Blocked when | In light mode |
 |---|---|---|
 | Edit/Write of `OPEN_QUESTIONS.md` | Always: it is generated | Blocked |
-| Edit/Write of `.keel/questions.json`, `features.json`, `scope.json`, `baseline.json`, `history.jsonl`, `reviews.json`, `architecture.json` | Always: CLI only | Blocked |
+| Edit/Write of `.keel/questions.json`, `features.json`, `scope.json`, `baseline.json`, `history.jsonl`, `reviews.json`, `architecture.json`, `proposals.json`, `tickets.json` | Always: CLI only | Blocked |
 | Edit/Write of `.keel/project.json` | Always: a change cannot edit its own checks | Blocked |
 | Bash writing to those `.keel` files (`>`, `tee`, `sed -i`, `rm`, `mv`, `cp`, `truncate`) | Always | Blocked |
 | Edit/Write of a manifest file | No `scope deps` decision. For `package.json`, only when a dependency field (`dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `overrides`, `resolutions`) changes; scripts are free | Allowed |
@@ -381,6 +414,7 @@ Status values: `proposed (<who>, <date>)`, `accepted (<who>, <date>)`, `supersed
 | Edit/Write outside the scope | A scope is active and the path matches neither its globs nor `alwaysInScope` | Allowed |
 | Bash that writes a file (`>`, `>>`, `tee`, `sed -i`, `cp`, `mv`, after a leading `cd`) | The written file would be blocked as an Edit. Text inside quotes and heredoc bodies is ignored | Allowed |
 | Bash `git commit`/`git push` with `--no-verify` or `-n` | Always: only a person may skip a git hook | Allowed |
+| Bash `keel apply`, `keel reject`, `keel config set`, `keel ticket rank` | Always: the owner's acts | Blocked |
 
 Paths outside the project are never blocked.
 

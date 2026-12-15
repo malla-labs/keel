@@ -63,10 +63,10 @@ export function clearScope(project) {
 
 const INSTALL_RE = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:add|install|i)\s+[^-\s]|npx\s+[\w@/.-]+\s+add\b|pip3?\s+install\s+[^-\s]|poetry\s+add|uv\s+add|cargo\s+add|go\s+get|gem\s+install|bundle\s+add|composer\s+require|swift\s+package\s+add-dependency|pod\s+install)/;
 
-const KEEL_WRITE_RE = /(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*(?:\s+''|\s+"")?(?:\s+-e)?\s+(?:'[^']*'|"[^"]*"|\S+)|\b(?:rm|mv|cp|truncate)\b[^|;&]*?)\s*\S*\.keel\/(?:(?:questions|scope|features|baseline|project|reviews|architecture|proposals)\.json|history\.jsonl)/;
+const KEEL_WRITE_RE = /(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*(?:\s+''|\s+"")?(?:\s+-e)?\s+(?:'[^']*'|"[^"]*"|\S+)|\b(?:rm|mv|cp|truncate)\b[^|;&]*?)\s*\S*\.keel\/(?:(?:questions|scope|features|baseline|project|reviews|architecture|proposals|tickets)\.json|history\.jsonl)/;
 
-/** `keel apply`, `keel reject` and `keel config set` are the owner's own acts, run from their terminal. */
-const OWNER_ACT_RE = /(?:^|[\s;&|(])(?:\S*\/)?keel["']?\s+(?:apply|reject|config\s+set)\b/;
+/** `keel apply`, `keel reject`, `keel config set` and `keel ticket rank` are the owner's own acts, run from their terminal. */
+const OWNER_ACT_RE = /(?:^|[\s;&|(])(?:\S*\/)?keel["']?\s+(?:apply|reject|config\s+set|ticket\s+rank)\b/;
 
 const INTERPRETER_RE = /\b(?:python3?|node|perl|ruby|deno|bun|php)\b/;
 const KEEL_FILE_RE = new RegExp(`\\.keel/(?:${PROTECTED.map((f) => f.replace('.', '\\.')).join('|')})|\\.keel/project\\.json`);
@@ -86,8 +86,8 @@ export function judge(project, { rel, command, cwd, content }) {
   const { cfg } = project;
   const scope = loadScope(project);
   if (command != null) {
-    if (OWNER_ACT_RE.test(shellCode(command)) || /\/keel["']\s+(?:apply|reject|config\s+set)\b/.test(command)) {
-      return { allow: false, reason: 'Applying a proposal and changing a setting are the owner\'s acts: the owner runs `keel apply <p-n>` (or `keel config set`) in their own terminal. Propose it instead (`keel propose --reason <why> -- <keel command>`) and tell the user what to run.' };
+    if (OWNER_ACT_RE.test(shellCode(command)) || /\/keel["']\s+(?:apply|reject|config\s+set|ticket\s+rank)\b/.test(command)) {
+      return { allow: false, reason: 'Applying a proposal, changing a setting and ranking tickets are the owner\'s acts: the owner runs `keel apply <p-n>` (or `keel config set`, `keel ticket rank`) in their own terminal. Propose it instead (`keel propose --reason <why> -- <keel command>`) and tell the user what to run.' };
     }
     if (KEEL_WRITE_RE.test(command) || interpreterWritesKeel(command)) {
       return { allow: false, reason: 'Files under .keel/ are written by the keel CLI only. Use `keel question …`, `keel feature …` or `keel scope …`.' };
@@ -126,8 +126,8 @@ function judgeFile(project, scope, rel, content) {
   if (rel === '.keel/project.json') {
     return { allow: false, reason: '.keel/project.json holds the rules that check your work; a change cannot edit its own checks. Ask the user to change it.' };
   }
-  if (['.keel/questions.json', '.keel/scope.json', '.keel/features.json', '.keel/baseline.json', '.keel/history.jsonl', '.keel/reviews.json', '.keel/architecture.json', '.keel/proposals.json'].includes(rel)) {
-    return { allow: false, reason: `${rel} is written by the keel CLI only. Use \`keel question …\`, \`keel feature …\` or \`keel scope …\`.` };
+  if (['.keel/questions.json', '.keel/scope.json', '.keel/features.json', '.keel/baseline.json', '.keel/history.jsonl', '.keel/reviews.json', '.keel/architecture.json', '.keel/proposals.json', '.keel/tickets.json'].includes(rel)) {
+    return { allow: false, reason: `${rel} is written by the keel CLI only. Use \`keel question …\`, \`keel feature …\`, \`keel ticket …\` or \`keel scope …\`.` };
   }
   if (cfg.mode === 'light') return { allow: true };
   if (cfg.manifests.includes(path.basename(rel)) && !scope?.deps?.length && changesDependencies(project, rel, content)) {

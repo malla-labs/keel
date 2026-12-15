@@ -44,7 +44,7 @@ test('verified --run records what keel ran, and records nothing when a step fail
   let r = await keel(dir, ['feature', 'verified', 'booking.cancel', '--run']);
   assert.equal(r.code, 1);
   assert.match(r.err, /FAIL {2}lint/);
-  assert.equal(JSON.parse((await keel(dir, ['progress', '--json'])).out).features[0].verified, 'no');
+  assert.equal(JSON.parse((await keel(dir, ['state', '--json'])).out).features[0].proof.verified, 'no');
 
   setVerify(dir, { lint: ok('0 problems') });
   r = await keel(dir, ['feature', 'verified', 'booking.cancel', '--run']);

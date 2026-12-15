@@ -58,6 +58,22 @@ test('commit-msg adds the active feature as a trailer, once', async () => {
   assert.equal(git(dir, 'log', '-1', '--format=%B').stdout.trim(), 'Add cancel\n\nCo-Authored-By: X <x@x>\nFeature: booking.cancel');
 });
 
+test('commit-msg adds the ticket in progress as a trailer', async () => {
+  const dir = await repo();
+  await keel(dir, ['githooks', 'install']);
+  await keel(dir, ['feature', 'add', 'booking.cancel', '--title', 'Cancel', '--files', 'src/**']);
+  await keel(dir, ['ticket', 'add', 'Refund late cancels by half', '--feature', 'booking.cancel', '--accept', 'Late cancel refunds half']);
+  const before = { name: process.env.GIT_AUTHOR_NAME, email: process.env.GIT_AUTHOR_EMAIL };
+  Object.assign(process.env, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t' });
+  try { assert.equal((await keel(dir, ['ticket', 'start', 'T-1'])).code, 0); } finally {
+    for (const [k, v] of [['GIT_AUTHOR_NAME', before.name], ['GIT_AUTHOR_EMAIL', before.email]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+  write(dir, 'src/a.ts', 'export const a = 1;\n');
+  git(dir, 'add', '-A');
+  assert.equal(git(dir, 'commit', '-qm', 'Half refund').status, 0);
+  assert.equal(git(dir, 'log', '-1', '--format=%B').stdout.trim(), 'Half refund\n\nFeature: booking.cancel\nTicket: T-1');
+});
+
 test('observe mode prints but lets the commit through', async () => {
   const dir = await repo();
   const f = path.join(dir, '.keel/project.json');

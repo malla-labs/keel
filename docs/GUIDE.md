@@ -131,18 +131,38 @@ The CLI refuses a question with two `?`, one that joins a second question ("…,
 
 > "Q-12: go with A."
 
-The question leaves the open list and goes into today's `RESOLUTIONS_<date>.md` with your words. If the answer is a rule, a decision record is written first. Any code still to change becomes a work item on the feature and shows up in `docs/STATE.md`.
+The question leaves the open list and goes into today's `RESOLUTIONS_<date>.md` with your words. If the answer is a rule, a decision record is written first. Any code still to change becomes a ticket from the answer (`T-n`, `from Q-12`): ready when Claude can say what proves it, else a draft. It shows up in `keel state` and `docs/STATE.md`, and only you may drop it.
 
-### You ask for a feature → `/keel:feature`
+### Work is tickets → `/keel:ticket`
 
-> "Build booking.cancel."
+Everything to do is a ticket, `T-n`: the work from your answers, the bugs review confirms, the code to bring to a superseded rule, and anything you or Claude notice along the way.
 
-1. **Register:** `keel feature add booking.cancel --files "src/bookings/**"`.
-2. **Checks first:** one sentence per behaviour (`booking.cancel#1 … #4`). Claude shows you the list before building.
+> "Note for later: show a countdown before pickup."
+
+```bash
+keel ticket add "Show a countdown before pickup"        # T-5, a draft: no feature, nothing proves it yet
+keel ticket promote T-5 --feature booking.cancel \
+  --accept "The booking page shows the hours left before pickup"   # ready: the line is now booking.cancel#4
+```
+
+| Kind | Ready when |
+|---|---|
+| `task` | It names a feature and at least one acceptance line or existing check |
+| `bug` | It adds at least one acceptance line: the right behaviour, which its regression test cites |
+| `debt` | It adds none and names the existing checks it must keep passing |
+
+A ticket that must wait says so (`--after T-3`, `--after Q-1`); keel computes "blocked" from that, so it never goes stale. The order of work is yours: Claude proposes a rank (`keel propose -- ticket rank T-5 1`) and you apply it. Claude cannot rank by itself, and it cannot drop a ticket that came from your answer.
+
+### You ask for a feature or a fix → `/keel:feature`
+
+> "Build booking.cancel." or "Do T-2."
+
+1. **Register:** `keel feature add booking.cancel --files "src/bookings/**"`, if it is new.
+2. **The ticket and its checks first:** one acceptance line per behaviour, each becoming a check (`booking.cancel#1 … #4`). Claude shows you the list before building.
 3. **Decisions:** missing rules are decided or asked.
-4. **Scope lock:** `keel scope start booking.cancel`. From now on an edit outside `src/bookings/**`, `docs/**` and `.keel/**` is blocked. In full mode, code cannot change at all while no feature is in progress, so every change, even a one-line fix, goes through a feature.
+4. **Start:** `keel ticket start T-2` makes the ticket Claude's and locks the scope. From now on an edit outside `src/bookings/**`, `docs/**` and `.keel/**` is blocked. In full mode, code cannot change at all while no feature is in progress, so every change, even a one-line fix, goes through a feature. One ticket at a time; anything else that turns up becomes a draft.
 5. **Build:** for each check, one test that cites it, red, then green.
-6. **Close:** `/keel:verify`, `/keel:review`, status `built`, scope cleared. keel refuses `built` until every check has a test, the verification is current and the code cites each of the feature's decisions.
+6. **Close:** `/keel:verify`, `/keel:review`, then `keel ticket done T-2`. keel refuses it until every check of the ticket has a test and the feature's verification is current. When no ticket of the feature is left, the feature is set `built`, which keel refuses until every check has a test, the verification is current and the code cites each of the feature's decisions.
 
 When the work truly needs another path, Claude widens the scope with a reason you can read later:
 
@@ -162,27 +182,39 @@ Two read-only reviewer agents start in fresh contexts that never saw why the cod
 
 In a test with two planted bugs (a boundary changed from "more than 48h" to "48h or more", and an amount passed in dollars to a function taking cents) and an unplanned function outside the feature, the review reported all three as important, and the verifier rejected the one false finding.
 
-### Where are we, how far along → `/keel:state` or `keel progress`
+### Where are we → `/keel:state` or `keel state`
 
 ```
-Overall ███░░░░░░░ 30%  ·  checks with a test 4/5
-Features: 2 planned, 1 building
+Work  1/4 done · 1 draft  ·  Proof  checks with a test 2/4
+Features: 1 planned, 1 building
 
-booking.cancel             building █████████░  90%  4/4 checks  · verified · waits on Q-1
-payments.refund            planned  ░░░░░░░░░░   0%  0/1 checks
-search.cars                planned  ░░░░░░░░░░   0%  0/0 checks
+booking.cancel             building work 1/3 done               proof 2/3 tested · verified
+payments.refund            planned  work 0/1 done · 1 blocked   proof 0/1 tested · not verified  · waits on Q-1
 
-Scope: booking.cancel since 2026-11-25 · 2 files changed in scope · widened 0×
+Doing: T-2 Refund half between 24 and 48 hours (booking.cancel, yours)
 
-Week      built  checks  decisions  answers
-2026-W48      1       5          2        1
+Next up:
+  T-3 Refund nothing under 24 hours (booking.cancel)
+
+Blocked:
+  T-4 Send the refund to the card: waits on Q-1
+
+Drafts: 1 (T-5). Promote one with `keel ticket promote`.
+
+Week      done  built  checks  decisions
+2026-W48     1      0       4          0
 ```
 
-Progress is computed, never estimated: **80%** for the share of checks that have a test, **+10%** for a verification that is still current, **+10%** for status `built`. A feature is verified with `keel feature verified <id> --command "<what passed>"`, which keel refuses while a check has no test or `keel check` fails. The verification turns **stale** by itself when any file of the feature changes afterwards.
+Two measures, never added up into one percent:
 
-`keel progress <id>` shows one feature and lists its checks without a test. The scope line shows how long the current feature has been in progress, how many files changed inside its scope and how often it was widened. The weekly table comes from `.keel/history.jsonl`, an append-only log of every change keel makes (commit it: it is the team's history).
+- **Work** is the tickets: how many are done, which are blocked and on what.
+- **Proof** is the tests: how many checks a test cites, and whether the verification is current. A feature is verified with `keel feature verified <id> --run`, which keel refuses while a check has no test (the checks of tickets not started yet may wait) or `keel check` fails. The verification turns **stale** by itself when any file of the feature changes afterwards.
 
-The same numbers appear as a table in the generated block of `docs/STATE.md`, which `keel check` refreshes, so the stop gate keeps it current at the end of every turn.
+They differ on purpose. A done ticket stays done, but if its test is deleted later the proof drops and `keel check` fails on that ticket.
+
+`keel state <id>` shows one feature, with its checks without a test and its blocked tickets. The weekly table comes from `.keel/history.jsonl`, an append-only log of every change keel makes (commit it: it is the team's history). `keel progress`, the command before 0.12, still answers for one release, as `keel state` with a note.
+
+The same numbers appear in the generated block of `docs/STATE.md`, which `keel check` refreshes, so the stop gate keeps it current at the end of every turn.
 
 ---
 
@@ -190,7 +222,7 @@ The same numbers appear as a table in the generated block of `docs/STATE.md`, wh
 
 | Hook | When | What it does |
 |---|---|---|
-| Brief | Session start, resume, `/clear`, after compaction | Gives Claude a 5-line summary: features, open questions, active scope, the rules |
+| Brief | Session start, resume, `/clear`, after compaction | Gives Claude a short summary: features, open questions, the ticket in progress, next up and blocked, active scope, the rules |
 | Prompt reminder | Every message you send | One line: if you stated a rule or answer, decide or answer before building |
 | Guard | Before every Edit, Write, NotebookEdit and Bash call | Blocks edits outside the scope, dependency changes without a decision, hand edits of keel's files and of `.keel/project.json` |
 | Stop gate | When Claude tries to finish | Runs `keel check --changed`. If it fails, Claude must fix it or explain. It blocks at most `gateMaxBlocks` times (default 2) per session, then lets Claude stop and say what still fails |
@@ -212,7 +244,7 @@ keel githooks install      # or say yes when /keel:init asks
 | Git hook | Does | Blocks |
 |---|---|---|
 | `pre-commit` | `keel check --changed` | In `enforce` |
-| `commit-msg` | Adds `Feature: <id>` when a scope is active, so every commit is traced to its feature | Never |
+| `commit-msg` | Adds `Feature: <id>` when a scope is active and `Ticket: T-<n>` when you hold a ticket in progress, so every commit is traced to its feature and ticket | Never |
 | `pre-push` | `keel check`, then `verify.quick` | In `enforce` |
 
 `gate: observe` prints what would be blocked and lets git go on; `off` skips the checks. Installing never overwrites a hook you already have (husky, lefthook, your own scripts): keel adds a marked block at the top, and `keel githooks uninstall` removes only that block. A machine without keel gets a one-line note, never a blocked commit. People may still use `--no-verify`; Claude may not, the guard blocks it. `keel githooks status` shows what is installed.
@@ -259,17 +291,18 @@ Code that implements a rule names it:
 ```
 you:    The owner says: protection is mandatory and the renter picks the plan.
 claude: /keel:decide → S-050 accepted, quoted. It contradicts nothing; it answers Q-5.
-        Q-5 filed in RESOLUTIONS_2026-11-25.md. Work added to checkout.protection.
+        Q-5 filed in RESOLUTIONS_2026-11-25.md. T-8 opened from it on checkout.protection.
 
-you:    Build checkout.protection.
-claude: /keel:feature → 3 checks. One question for you (Q-13, pattern). Building default A.
-        Scope locked to apps/web/app/modules/checkout/**.
+you:    Build checkout.protection. Some day the plan should show on the receipt.
+claude: /keel:feature T-8 → 3 acceptance lines, now checks. One question for you (Q-13, pattern).
+        Building default A. Receipt idea saved as draft T-9.
+        T-8 started: scope locked to apps/web/app/modules/checkout/**.
         … 3 tests, each Covers: checkout.protection#n …
         /keel:verify → keel check OK; pnpm test: 3 passed.
-        /keel:review → 1 important finding confirmed, fixed. Feature built.
+        /keel:review → 1 important finding confirmed, fixed. T-8 done; feature built.
 
 you:    Q-13: B.
-claude: /keel:answer → filed. B differs from the default: 1 work item, building it now.
+claude: /keel:answer → filed. B differs from the default: T-10 from Q-13, building it now.
 ```
 
 ---

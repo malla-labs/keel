@@ -33,7 +33,7 @@ export function addFeature(project, id, opts) {
   if (!STATUSES.includes(status)) fail(`--status must be one of ${STATUSES.join(', ')}.`);
   const risk = opts.risk ?? 'normal';
   if (!RISKS.includes(risk)) fail(`--risk must be one of ${RISKS.join(', ')}.`);
-  features[id] = { title, status, risk, decisions: [], checks: {}, lastCheck: 0, files: list(opts.files), work: [], added: today() };
+  features[id] = { title, status, risk, decisions: [], checks: {}, lastCheck: 0, files: list(opts.files), added: today() };
   saveFeatures(project, features);
   return { id, status };
 }
@@ -116,11 +116,7 @@ export function setFeature(project, id, opts) {
     delete f.checks[n];
     if (f.links) delete f.links[n];
   }
-  if (opts.doneWork != null) {
-    const n = Number(opts.doneWork);
-    if (!f.work?.[n - 1]) fail(`${id} has no work item ${n}.`);
-    f.work.splice(n - 1, 1);
-  }
+  if (opts.doneWork != null) fail('Work items are tickets since keel 0.12.', 'Close one with `keel ticket done T-<n>`, or drop it with `keel ticket drop T-<n> --reason <why>`.');
   const added = f.filesAdded ?? [];
   delete f.filesAdded;
   saveFeatures(project, features);
