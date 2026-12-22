@@ -4,7 +4,8 @@ import { KeelError, fail, gitChanged, matchesAny, splitOutsideBraces } from './u
 import { outOfScope, tamperedFiles } from './tamper.mjs';
 import { applyProposal, formatProposals, propose, rejectProposal, setConfig, showConfig } from './proposals.mjs';
 import { findRoot, loadProject, worktreeHint } from './config.mjs';
-import { acceptDecision, loadDecisions, newDecision, nextId, renumberRecord } from './decisions.mjs';
+import { acceptDecision, loadDecisions, newDecision, nextId } from './decisions.mjs';
+import { renumberRecord } from './renumber.mjs';
 import { writeCiWorkflow } from './ci.mjs';
 import { addQuestion, answerQuestion, withdrawQuestion, formatQuestion, importQuestions, loadQuestions, markOpenQuestions, renderOpenQuestions } from './questions.mjs';
 import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeatures, setFeature } from './features.mjs';
@@ -39,7 +40,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
                     [--consequences TEXT] [--alternatives TEXT] [--code TEXT] [--supersedes ID]
   keel decision accept <ID> --by WHO [--quote TEXT]
   keel decision list [--area A] [--status S]
-  keel decision renumber <RECORD FILE> [--refs GLOBS]   (after a merge: give a record that collides a new number)
+  keel decision renumber <RECORD FILE> [--to ID] [--refs GLOBS]   (after a merge: give a record that collides another number; its links in keel's stores move too)
   keel question add --kind product|engineering --question Q --blocks WHY
                     --option TEXT --option '*RECOMMENDED' [--option ...] --default TEXT
                     [--feature F] [--decision ID] [--source WHERE] [--section S]   (or: --json '<object>')
@@ -53,7 +54,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel feature add <ID> --title T [--status S] [--files GLOBS] [--risk low|normal|high]
   keel feature check <ID> --add TEXT [--test 'FILE::TEST NAME']   (--test links an existing test, no edit needed)
   keel feature check <ID> --link N --test 'FILE::TEST NAME'
-  keel feature set <ID> [--status S] [--risk R] [--files GLOBS --reason WHY] [--decision IDS] [--remove-files GLOBS] [--remove-check N]
+  keel feature set <ID> [--status S] [--risk R] [--files GLOBS --reason WHY] [--decision IDS] [--remove-decision IDS] [--remove-files GLOBS] [--remove-check N]
   keel feature verified <ID> --command CMD [--evidence TEXT ...]   (record a passing verification; needs a test per check and a clean check)
   keel feature verified <ID> --run [--full]   (keel runs verify.quick|full, lint, types itself and records the result)
   keel feature verified --stale --command CMD | --run   (verify again every feature whose files changed after its verification)
@@ -185,8 +186,10 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           return 0;
         }
         if (sub === 'renumber') {
-          const r = renumberRecord(project, rest[0], [].concat(opts.refs ?? []).flatMap((g) => splitOutsideBraces(String(g))).map((g) => g.trim()).filter(Boolean));
+          const r = renumberRecord(project, rest[0], [].concat(opts.refs ?? []).flatMap((g) => splitOutsideBraces(String(g))).map((g) => g.trim()).filter(Boolean), one(opts.to, 'to'));
           logEvent(project, 'decision.renumber', r);
+          renderOpenQuestions(project);
+          if (Object.keys(loadArchitecture(project).modules).length) renderArchitecture(project);
           renderState(project);
           json(r);
           return 0;

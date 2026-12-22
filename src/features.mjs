@@ -109,6 +109,12 @@ export function setFeature(project, id, opts) {
     f.files = f.files.filter((g) => !drop.includes(g));
   }
   if (opts.decision) for (const d of list(opts.decision)) if (!f.decisions.includes(d)) f.decisions.push(d);
+  if (opts.removeDecision) {
+    const drop = list(opts.removeDecision);
+    const unknown = drop.filter((d) => !f.decisions.includes(d));
+    if (unknown.length) fail(`${id} does not cite ${unknown.join(', ')}.`, `Its decisions: ${f.decisions.join(', ') || 'none'}.`);
+    f.decisions = f.decisions.filter((d) => !drop.includes(d));
+  }
   if (opts.removeCheck) {
     const n = String(opts.removeCheck);
     // A link left by a check removed before 0.10.1 has no check: removing the number drops it too.

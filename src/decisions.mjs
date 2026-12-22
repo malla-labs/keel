@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fail, matchesAny, slugify, today, walk, writeText } from './util.mjs';
+import { fail, slugify, today, writeText } from './util.mjs';
 import { ownerNames, requireOwner } from './team.mjs';
-import { peekNumber, takeNumber } from './ids.mjs';
+import { peekNumber, takeChosen, takeNumber } from './ids.mjs';
 
 const ID_RE = /^([A-Z])-(\d+)$/;
 // The "who" part may carry its own commas ("the lead, on the owner's request"); the date is always last.
@@ -118,9 +118,17 @@ export function nextId(project, letter) {
   return formatId(letter, peekNumber(project, letter, highestHere(project, letter)));
 }
 
-/** Takes the next free id, so no other worktree of this repository gets it. */
-function takeId(project, letter) {
-  return formatId(letter, takeNumber(project, letter, highestHere(project, letter)));
+/** Takes the next free id, or `chosen` when it is free, so no other worktree of this repository gets it. */
+export function takeId(project, letter, chosen) {
+  const highest = highestHere(project, letter);
+  if (chosen === undefined) return formatId(letter, takeNumber(project, letter, highest));
+  const want = parseId(chosen);
+  if (want.letter !== letter) fail(`${chosen} is in another area: this record is ${letter}-.`);
+  const id = formatId(letter, want.num);
+  if (want.num < 1 || loadDecisions(project).some((r) => r.id && r.id.startsWith(`${letter}-`) && parseId(r.id).num === want.num) || !takeChosen(project, letter, want.num)) {
+    fail(`${id} is taken, here, in another worktree or on another branch.`, `The next free one is ${nextId(project, letter)}. A number once taken is never given again.`);
+  }
+  return id;
 }
 
 export function areaList(cfg) {
@@ -216,35 +224,4 @@ export function acceptDecision(project, id, by, quote) {
   if (quote) text = text.replace(/^## Why\n\n/m, `## Why\n\nThe ${by}, ${date}: "${String(quote).trim()}"\n\n`);
   fs.writeFileSync(rec.file, text);
   return { id, status: 'accepted' };
-}
-
-/**
- * Gives a record a new number in its area: after a merge, two branches may both have written P-012.
- * Renames the file, rewrites its title, and replaces the old id in the files `refs` names (the files
- * that came with that record, which cite it). Other references stay: they cite the record that kept the number.
- */
-export function renumberRecord(project, recordFile, refs) {
-  const abs = path.resolve(project.root, recordFile);
-  if (!fs.existsSync(abs)) fail(`${recordFile} does not exist.`);
-  const rec = parseRecord(abs, fs.readFileSync(abs, 'utf8'));
-  if (!rec.id) fail(`${recordFile} is not a decision record.`);
-  const { letter } = parseId(rec.id);
-  const id = takeId(project, letter);
-  const target = path.join(path.dirname(abs), path.basename(abs).replace(rec.id, id));
-  const text = fs.readFileSync(abs, 'utf8').replace(new RegExp(`^# ${rec.id}:`), `# ${id}:`);
-  fs.writeFileSync(target, text);
-  fs.rmSync(abs);
-  const re = new RegExp(`\\b${rec.id}\\b`, 'g');
-  const changed = [];
-  if (refs?.length) {
-    // Record files are left alone: the one that kept the number must keep its title.
-    const records = path.relative(project.root, project.paths.decisions).split(path.sep).join('/') + '/';
-    for (const rel of walk(project.root, project.cfg.ignore).filter((f) => matchesAny(f, refs) && !f.startsWith(records))) {
-      const f = path.join(project.root, rel);
-      const before = fs.readFileSync(f, 'utf8');
-      const after = before.replace(re, id);
-      if (after !== before) { fs.writeFileSync(f, after); changed.push(rel); }
-    }
-  }
-  return { from: rec.id, to: id, file: path.relative(project.root, target), references: changed };
 }
