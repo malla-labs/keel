@@ -129,6 +129,8 @@ function mergeNumbered(kind, base, ours, theirs) {
     items.push(place(t));
   }
   const merged = { ...ours, lastId: Math.max(next, ours.lastId ?? 0, theirs.lastId ?? 0), [key]: items.sort((a, b) => a.id - b.id) };
+  // What each branch's review read. A file both reviewed is changed by the merge, so either record asks again.
+  if (kind === 'reviews' && (ours.reviewed || theirs.reviewed)) merged.reviewed = { ...theirs.reviewed, ...ours.reviewed };
   if (kind === 'questions' || kind === 'tickets') {
     const closed = [...ourClosed];
     for (const c of theirs.closed ?? []) {

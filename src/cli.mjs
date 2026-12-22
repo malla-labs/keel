@@ -8,7 +8,9 @@ import { acceptDecision, loadDecisions, newDecision, nextId, renumberRecord } fr
 import { writeCiWorkflow } from './ci.mjs';
 import { addQuestion, answerQuestion, withdrawQuestion, formatQuestion, importQuestions, loadQuestions, markOpenQuestions, renderOpenQuestions } from './questions.mjs';
 import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeatures, setFeature } from './features.mjs';
-import { allowDeps, clearScope, judge, loadScope, startScope, widenScope } from './scope.mjs';
+import { allowDeps, clearScope, judge, loadScope, pathsOutside, startScope, widenScope } from './scope.mjs';
+import { program, readShell, workFolders } from './shell.mjs';
+import { markReviewed, reviewNeeded } from './reviewgate.mjs';
 import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
 import { brief, markState, renderState, writeSummary } from './state.mjs';
 import { scan } from './scan.mjs';
@@ -60,6 +62,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel review add --feature F --severity important|nit|pre-existing --verdict confirmed|rejected --summary TEXT
                   [--where PATH:LINE] [--reason WHY]   (a finding from /keel:review, with the verifier's verdict)
   keel review resolve <R-n> --fixed WHAT | --answered WHY
+  keel review done                (the code this branch changes, as it is now, was reviewed; run it before fixing the findings)
   keel review list [--open] [--feature F]
   keel ticket add <TITLE> [--kind task|bug|debt] [--feature F] [--accept TEXT ...] [--check F#N ...]
                   [--from Q-n|R-n|T-n|ID] [--after T-n|Q-n ...] [--draft]   (ready with a feature and its proof, else a draft)
@@ -72,7 +75,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel module set <NAME> [--about TEXT] [--files GLOBS] [--uses MODULES] --decision ID
   keel module list                (modules, their files and what each may import; docs/ARCHITECTURE.md is generated)
   keel state [FEATURE] [--json]   (work from tickets and proof from tests, per feature; what is next and what is blocked)
-  keel scope start <FEATURE> [--files GLOBS] [--take] | widen <GLOB> --reason WHY | deps <DECISION> | clear | show
+  keel scope start <FEATURE> [--files GLOBS] [--take] | widen <GLOB> [<GLOB> ...] --reason WHY | deps <DECISION> | clear | show
   keel check [--changed] [--strict] [--json]
   keel baseline                   (adopting keel: record today's errors so only new ones fail)
   keel baseline status | shrink   (how much of the baseline is fixed; drop the fixed entries, adding none)
@@ -339,6 +342,12 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           json(r);
           return 0;
         }
+        if (sub === 'done') {
+          const r = markReviewed(project);
+          logEvent(project, 'review.done', r);
+          json(r);
+          return 0;
+        }
         if (sub === 'resolve') {
           const r = resolveFinding(project, rest[0], o);
           logEvent(project, 'review.resolve', r);
@@ -373,6 +382,7 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         } else if (sub === 'start') {
           r = startTicket(project, rest[0], { take: Boolean(opts.take), startScope, loadScope });
           if (r.scopeStarted) logEvent(project, 'scope.start', { feature: r.feature, ticket: r.id, ...(opts.take ? { took: true } : {}) });
+          Object.assign(r, startNotice(project, r.id));
           if (!r.already) logEvent(project, 'ticket.start', { id: r.id, feature: r.feature, ...(opts.take ? { took: true } : {}) });
         } else if (sub === 'stop') {
           r = stopTicket(project, rest[0]);
@@ -405,7 +415,14 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
       }
       case 'scope': {
         if (sub === 'start') { const r = startScope(project, rest[0], one(opts.files, 'files'), { take: Boolean(opts.take) }); logEvent(project, 'scope.start', { feature: r.feature, ...(opts.take ? { took: true } : {}) }); renderState(project); json(r); return 0; }
-        if (sub === 'widen') { const r = widenScope(project, rest[0], one(opts.reason, 'reason')); logEvent(project, 'scope.widen', { feature: r.feature, glob: rest[0], reason: one(opts.reason, 'reason') }); json(r); return 0; }
+        if (sub === 'widen') {
+          const reason = one(opts.reason, 'reason');
+          const r = widenScope(project, rest, reason);
+          if (r.added.length) logEvent(project, 'scope.widen', { feature: r.feature, glob: r.added.join(','), reason });
+          const notice = driftNotice(project);
+          json({ ...r, ...(notice ? { notice } : {}) });
+          return 0;
+        }
         if (sub === 'deps') { const r = allowDeps(project, rest[0]); logEvent(project, 'scope.deps', { decision: rest[0] }); json(r); return 0; }
         if (sub === 'clear') { const had = loadScope(project); const r = clearScope(project); if (had) logEvent(project, 'scope.clear', { feature: had.feature }); renderState(project); json(r); return 0; }
         if (sub === 'show' || sub === undefined) { json(loadScope(project) ?? { active: false }); return 0; }
@@ -554,6 +571,33 @@ process.exit(r.status ?? 1);
   return { written: file, onPath, ...(onPath ? {} : { add: `export PATH="${dir}:$PATH"   (in ~/.zshrc or ~/.bashrc)` }) };
 }
 
+/**
+ * What a ticket just started may touch, and the paths it names outside that: a scope that does not fit
+ * is cheapest to notice before the first edit.
+ */
+function startNotice(project, ref) {
+  const files = loadScope(project)?.files ?? [];
+  const t = getTicket(project, ref);
+  const f = loadFeatures(project)[t.feature];
+  const finding = /^R-\d+$/.test(t.from ?? '') ? loadReviews(project).findings.find((x) => `R-${x.id}` === t.from) : null;
+  const text = [t.title, ...(t.checks ?? []).map((c) => f?.checks?.[c.split('#')[1]]), finding?.where?.replace(/:\d+.*$/, ''), finding?.summary].filter(Boolean).join('\n');
+  const outside = pathsOutside(project, text);
+  if (!outside.length) return { scope: files };
+  return { scope: files, notice: `${ref} names ${outside.join(', ')}, outside the scope of ${t.feature}. If the work is ${t.feature}'s, widen once with every path it needs (\`keel scope widen '<glob>' '<glob>' --reason '<why>'\`); if another feature owns it, \`keel ticket stop ${ref}\` and open the ticket there.` };
+}
+
+/** Said when the scope keeps growing and no ticket of its feature is in progress: the work is probably another ticket's. */
+function driftNotice(project) {
+  const scope = loadScope(project);
+  const grown = scope.widened.flatMap((w) => splitOutsideBraces(w.glob)).length;
+  if (grown < 3) return null;
+  const store = loadTickets(project);
+  if (myDoing(project, store).some((t) => t.feature === scope.feature)) return null;
+  const ready = store.open.filter((t) => t.status === 'ready' && t.feature !== scope.feature).sort((a, b) => b.id - a.id).slice(0, 3);
+  if (!ready.length) return null;
+  return `The scope of ${scope.feature} has grown by ${grown} paths, and none of its tickets is in progress. If this work is another ticket's (${ready.map((t) => `T-${t.id} ${t.feature}`).join(', ')}), run \`keel scope clear\` and \`keel ticket start\` on it instead of widening.`;
+}
+
 /** Open important findings stand between a feature and "built", like a check without a test. */
 function findingProblems(project, feature) {
   return openFindings(project, feature).filter((f) => f.severity === 'important')
@@ -586,8 +630,9 @@ async function hook(kind, io) {
   try { event = JSON.parse((await io.stdin()) || '{}'); } catch { return 0; }
   let root = findRoot(event.cwd || process.cwd());
   // A Bash command may `cd` into a project from elsewhere: look there too.
-  const cd = event.tool_name === 'Bash' && /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/.exec(String(event.tool_input?.command ?? ''));
-  if (!root && cd) root = findRoot(path.resolve(event.cwd || process.cwd(), cd[1].replace(/^["']|["']$/g, '').replace(/^~(?=\/|$)/, process.env.HOME ?? '~')));
+  if (!root && event.tool_name === 'Bash') {
+    root = workFolders(String(event.tool_input?.command ?? ''), event.cwd || process.cwd()).map((d) => d && findRoot(d)).find(Boolean) ?? null;
+  }
   if (!root) {
     // A worktree of a keel project that never committed .keel/: say so once, at the start of the session.
     const hint = kind === 'brief' && worktreeHint(event.cwd || process.cwd());
@@ -600,6 +645,12 @@ async function hook(kind, io) {
   if (kind === 'prompt') { io.out(PROMPT_REMINDER); return 0; }
   if (kind === 'guard') {
     const input = event.tool_input ?? {};
+    const pr = pullRequestProject(event, project);
+    const review = pr && reviewNeeded(pr);
+    if (review?.refuse) { io.err(`keel guard: No pull request yet: ${review.message}.`); return 2; }
+    // Not refused: said to Claude next to the call's result.
+    if (review) io.out(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `keel: ${review.message}. Do it now and push what it finds, or tell the user the pull request has no review.` } }));
+    if (event.tool_name.startsWith('mcp__')) return 0;
     let verdict;
     if (event.tool_name === 'Bash') verdict = judge(project, { command: String(input.command ?? ''), cwd: event.cwd || root });
     else {
@@ -679,6 +730,8 @@ function gitHook(kind, arg, io, extra = []) {
     io.err(`keel ${kind}: ${block ? 'blocked' : 'would block (observe)'}.\n${formatCheck(r)}\nFix these, or commit with --no-verify and say why in the message.`);
     if (block) return 1;
   }
+  const review = kind === 'pre-push' && r.warnings.find((w) => w.where === 'review');
+  if (review) io.err(`keel pre-push: ${review.message}.`); // said, never blocked: a branch may be pushed before its review
   if (kind === 'pre-push' && cfg.verify?.quick) {
     try {
       execSync(cfg.verify.quick, { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -688,6 +741,22 @@ function gitHook(kind, arg, io, extra = []) {
     }
   }
   return 0;
+}
+
+/** The project whose pull request this call opens (`gh pr create`, `glab mr create`, a GitHub tool), or null. */
+function pullRequestProject(event, project) {
+  if (/^mcp__.*create_pull_request$/.test(event.tool_name ?? '')) return project;
+  if (event.tool_name !== 'Bash') return null;
+  const hit = readShell(String(event.tool_input?.command ?? ''), event.cwd || project.root).find((c) => {
+    const { name, args } = program(c.words);
+    const verbs = args.filter((w) => !w.text.startsWith('-')).map((w) => w.text);
+    return (name === 'gh' && verbs[0] === 'pr' && ['create', 'new'].includes(verbs[1])) || (name === 'glab' && verbs[0] === 'mr' && ['create', 'new'].includes(verbs[1]));
+  });
+  if (!hit) return null;
+  // The pull request is of the work tree the command runs in, which may be another one.
+  const root = hit.cwd ? findRoot(hit.cwd) : project.root;
+  if (root === project.root) return project;
+  try { return root ? loadProject(root) : null; } catch { return null; }
 }
 
 /** The file's text after a Write or Edit, when it can be known before the tool runs. */

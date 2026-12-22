@@ -10,6 +10,7 @@ import { renderStateText } from './state.mjs';
 import { ticketProblems } from './tickets.mjs';
 import { coverage } from './proof.mjs';
 import { loadScope } from './scope.mjs';
+import { reviewNeeded } from './reviewgate.mjs';
 import { architecturePath, boundaryProblems, loadArchitecture, moduleOf, renderArchitectureText } from './architecture.mjs';
 
 const COVERS_RE = /\bCovers:\s*([^\n*]+)/g;
@@ -189,6 +190,10 @@ export function check(project, { changed = false, strict = false } = {}) {
       }
     }
   }
+
+  // Code of this branch that no review has read. A warning: the work may still be going on.
+  const review = changed ? null : reviewNeeded(project);
+  if (review) warn('review', review.message);
 
   const budget = baselineBudget(readJSON(paths.baseline, { files: {} }));
   const used = new Map();

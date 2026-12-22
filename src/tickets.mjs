@@ -8,6 +8,7 @@ import { loadReviews } from './reviews.mjs';
 import { coverage, fingerprint } from './proof.mjs';
 import { holderName, isHolder, requireOwner } from './team.mjs';
 import { requireOwnerIdentity } from './proposals.mjs';
+import { reviewNeeded } from './reviewgate.mjs';
 
 // Tickets: the work to do, one T-number each. A draft is captured, not yet ready: it may lack a feature
 // or acceptance lines. A ready ticket names its feature and the checks that prove it; its acceptance
@@ -279,13 +280,18 @@ export function doneProblems(project, t, { cov = coverage(project), features = l
   return p;
 }
 
-/** Closes a ticket as done, after the proof gate. */
+/**
+ * Closes a ticket as done, after the proof gate. Code no review has read refuses it on a high-risk
+ * feature; otherwise the result carries a warning.
+ */
 export function doneTicket(project, ref) {
   const store = loadTickets(project);
   const t = find(store, ref);
   if (t.status !== 'doing') fail(`T-${t.id} is ${t.status}; only a ticket in progress is done.`, t.status === 'ready' ? `Start it: \`keel ticket start T-${t.id}\`.` : undefined);
   if (!isHolder(project, t.holder)) fail(`T-${t.id} is held by ${t.holder?.by ?? 'nobody'}; only they close it.`);
   const problems = doneProblems(project, t, { store });
+  const review = reviewNeeded(project, { feature: t.feature });
+  if (review?.refuse) problems.push(review.message);
   if (problems.length) fail(`T-${t.id} cannot be done yet:\n- ${problems.join('\n- ')}`, 'Done means proven: every check of the ticket has a test, and the feature\'s verification is current.');
   t.status = 'done';
   t.done = today();
@@ -293,7 +299,7 @@ export function doneTicket(project, ref) {
   store.open = store.open.filter((x) => x.id !== t.id);
   store.closed.push(t);
   save(project, store);
-  return { id: `T-${t.id}`, status: 'done', checks: t.checks };
+  return { id: `T-${t.id}`, status: 'done', checks: t.checks, ...(review ? { warning: review.message } : {}) };
 }
 
 /** Drops a ticket that will not be done. One that came from the owner's answer is the owner's to drop. */

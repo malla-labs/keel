@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { main } from '../src/cli.mjs';
 
 process.env.KEEL_TODAY = '2026-11-25';
@@ -55,4 +56,13 @@ export async function decision(dir, extra = []) {
   const r = await keel(dir, ['decision', 'new', ...[...opts].flat(), ...rest]);
   if (r.code !== 0) throw new Error(r.err);
   return JSON.parse(r.out);
+}
+
+/** Makes `dir` a git repository on `main` with everything committed. Returns a function that runs git there. */
+export function gitRepo(dir) {
+  const git = (...args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-qm', 'init');
+  return git;
 }

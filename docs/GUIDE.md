@@ -162,12 +162,12 @@ A ticket that must wait says so (`--after T-3`, `--after Q-1`); keel computes "b
 3. **Decisions:** missing rules are decided or asked.
 4. **Start:** `keel ticket start T-2` makes the ticket Claude's and locks the scope. From now on an edit outside `src/bookings/**`, `docs/**` and `.keel/**` is blocked. In full mode, code cannot change at all while no feature is in progress, so every change, even a one-line fix, goes through a feature. One ticket at a time; anything else that turns up becomes a draft.
 5. **Build:** for each check, one test that cites it, red, then green.
-6. **Close:** `/keel:verify`, `/keel:review`, then `keel ticket done T-2`. keel refuses it until every check of the ticket has a test and the feature's verification is current. When no ticket of the feature is left, the feature is set `built`, which keel refuses until every check has a test, the verification is current and the code cites each of the feature's decisions.
+6. **Close:** `/keel:verify`, `/keel:review`, then `keel ticket done T-2`. keel refuses it until every check of the ticket has a test and the feature's verification is current. It warns when the change has no review, and refuses on a high-risk feature. When no ticket of the feature is left, the feature is set `built`, which keel refuses until every check has a test, the verification is current and the code cites each of the feature's decisions.
 
-When the work truly needs another path, Claude widens the scope with a reason you can read later:
+When the work truly needs other paths, Claude widens the scope once, with a reason you can read later:
 
 ```bash
-keel scope widen 'src/payments/**' --reason 'refund calls the payment port'
+keel scope widen 'src/payments/**' 'src/shared/money.ts' --reason 'refund calls the payment port'
 ```
 
 A new dependency needs an engineering decision first, then `keel scope deps P-014`. Until then `package.json` and `pnpm add …` are blocked.
@@ -179,6 +179,8 @@ Claude runs `keel check --changed`, then `verify.quick` (or the tests for the ch
 ### Reviewing → `/keel:review`
 
 Two read-only reviewer agents start in fresh contexts that never saw why the code was written. One looks for correctness bugs, the other for broken rules: decisions, checks, uncited tests, scope creep. A separate verifier agent tries to prove each finding wrong, and only confirmed findings come back, tagged `important`, `nit` or `pre-existing`. `/keel:review deep` adds a regressions reviewer and three verifiers that vote. After three rounds with important findings still open, Claude asks you to reconsider the approach.
+
+keel remembers which code a review has read. When a branch has more unread code than its risk allows (40 changed lines for a normal feature, any line for a high-risk one), it says so before a pull request, when a ticket is closed, in `keel check` and on push. Only high risk is refused; the table is in the [reference](REFERENCE.md#keel-review-addresolvedonelist).
 
 In a test with two planted bugs (a boundary changed from "more than 48h" to "48h or more", and an amount passed in dollars to a function taking cents) and an unplanned function outside the feature, the review reported all three as important, and the verifier rejected the one false finding.
 
@@ -224,7 +226,7 @@ The same numbers appear in the generated block of `docs/STATE.md`, which `keel c
 |---|---|---|
 | Brief | Session start, resume, `/clear`, after compaction | Gives Claude a short summary: features, open questions, the ticket in progress, next up and blocked, active scope, the rules |
 | Prompt reminder | Every message you send | One line: if you stated a rule or answer, decide or answer before building |
-| Guard | Before every Edit, Write, NotebookEdit and Bash call | Blocks edits outside the scope, dependency changes without a decision, hand edits of keel's files and of `.keel/project.json` |
+| Guard | Before every Edit, Write, NotebookEdit and Bash call, and before a tool opens a pull request | Blocks edits outside the scope, dependency changes without a decision, hand edits of keel's files and of `.keel/project.json`, and a pull request with unreviewed high-risk code |
 | Stop gate | When Claude tries to finish | Runs `keel check --changed`. If it fails, Claude must fix it or explain. It blocks at most `gateMaxBlocks` times (default 2) per session, then lets Claude stop and say what still fails |
 
 Outside a keel project every hook does nothing.
@@ -245,7 +247,7 @@ keel githooks install      # or say yes when /keel:init asks
 |---|---|---|
 | `pre-commit` | `keel check --changed` | In `enforce` |
 | `commit-msg` | Adds `Feature: <id>` when a scope is active and `Ticket: T-<n>` when you hold a ticket in progress, so every commit is traced to its feature and ticket | Never |
-| `pre-push` | `keel check`, then `verify.quick` | In `enforce` |
+| `pre-push` | `keel check`, then `verify.quick`. Says when the code has no review | In `enforce`; a missing review never |
 
 `gate: observe` prints what would be blocked and lets git go on; `off` skips the checks. Installing never overwrites a hook you already have (husky, lefthook, your own scripts): keel adds a marked block at the top, and `keel githooks uninstall` removes only that block. A machine without keel gets a one-line note, never a blocked commit. People may still use `--no-verify`; Claude may not, the guard blocks it. `keel githooks status` shows what is installed.
 
@@ -309,7 +311,7 @@ claude: /keel:answer → filed. B differs from the default: T-10 from Q-13, buil
 
 ## 9. Limits
 
-- The guard sees Edit, Write, NotebookEdit and Bash commands. A Bash command can still write a file outside the scope (`sed -i`, a script). The guard catches dependency installs and writes to keel's own files; review and the stop gate catch the rest.
+- The guard sees Edit, Write, NotebookEdit and Bash commands. A Bash command can still write a file outside the scope (a script, or a path the guard cannot tell, such as `$DIR/a.ts`): it is not refused on a guess. The guard catches dependency installs and writes to keel's own files; review and the stop gate catch the rest.
 - Wording rules for questions (one `?`, no joined second question) are checked when a question is added, not on old questions.
 - `verify.*` commands are run by Claude through the verify skill, not by the CLI.
 - `pattern` and `stacks` are recorded but not used yet; pattern packs (hexagonal first) are the next step.

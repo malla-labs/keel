@@ -6,6 +6,8 @@ import { PROTECTED, snapshot } from './tamper.mjs';
 import { getFeature, list, loadFeatures, saveFeatures } from './features.mjs';
 import { indexDecisions, loadDecisions } from './decisions.mjs';
 import { outsideQuestionsBlock } from './questions.mjs';
+import { findRoot } from './config.mjs';
+import { workFolders, writtenFiles } from './shell.mjs';
 
 export function loadScope(project) {
   return readJSON(project.paths.scope, null);
@@ -29,14 +31,40 @@ export function startScope(project, featureId, extra, { take = false } = {}) {
   return scope;
 }
 
-export function widenScope(project, glob, reason) {
+/** Whether every file `glob` can match is in scope already. When unsure the answer is no. */
+function covered(glob, globs) {
+  if (globs.includes(glob)) return true;
+  if (!/[*?{]/.test(glob)) return matchesAny(glob, globs);
+  return globs.some((g) => g.endsWith('/**') && !/[*?{]/.test(g.slice(0, -3)) && glob.startsWith(g.slice(0, -2)));
+}
+
+/**
+ * Adds globs to the scope with one reason, as one widening. Returns { feature, files, added, already }:
+ * a glob the scope covers already is not added, and a call that adds nothing records nothing.
+ */
+export function widenScope(project, globs, reason) {
   const scope = loadScope(project);
   if (!scope) fail('No scope is active.', 'Start one with `keel scope start <feature>`.');
+  const asked = [...new Set([].concat(globs ?? []).flatMap((g) => list(g)))];
+  if (!asked.length) fail('Name the globs to add: `keel scope widen \'<glob>\' \'<glob>\' --reason \'<why>\'`.');
   if (!String(reason ?? '').trim()) fail('--reason is required: why the work must touch this path.');
-  scope.files = [...new Set([...scope.files, ...list(glob)])];
-  scope.widened.push({ glob, reason: String(reason).trim(), at: today() });
-  writeJSON(project.paths.scope, scope);
-  return scope;
+  const now = [...project.cfg.alwaysInScope, ...(scope.files ?? [])];
+  const already = asked.filter((g) => covered(g, now));
+  const added = asked.filter((g) => !already.includes(g));
+  if (added.length) {
+    scope.files = [...(scope.files ?? []), ...added];
+    scope.widened.push({ glob: added.join(','), reason: String(reason).trim(), at: today() });
+    writeJSON(project.paths.scope, scope);
+  }
+  return { feature: scope.feature, files: scope.files, added, ...(already.length ? { already } : {}) };
+}
+
+/** Paths a text names that exist in the project and are outside the open scope: the work may not fit it. */
+export function pathsOutside(project, text) {
+  const inScope = [...project.cfg.alwaysInScope, ...(loadScope(project)?.files ?? [])];
+  const named = String(text).match(/[\w@.[\]-]+(?:\/[\w@.[\]-]+)+/g) ?? [];
+  return [...new Set(named.map((p) => p.replace(/\.+$/, '')))]
+    .filter((p) => !p.startsWith('.') && !matchesAny(p, inScope) && !matchesAny(`${p}/x`, inScope) && fs.existsSync(path.join(project.root, p)));
 }
 
 /** Allows dependency changes, tied to an existing decision. Works with or without a feature scope. */
@@ -63,18 +91,27 @@ export function clearScope(project) {
 
 const INSTALL_RE = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:add|install|i)\s+[^-\s]|npx\s+[\w@/.-]+\s+add\b|pip3?\s+install\s+[^-\s]|poetry\s+add|uv\s+add|cargo\s+add|go\s+get|gem\s+install|bundle\s+add|composer\s+require|swift\s+package\s+add-dependency|pod\s+install)/;
 
-const KEEL_WRITE_RE = /(?:>>?|\btee\b(?:\s+-a)?|\bsed\s+-i\S*(?:\s+''|\s+"")?(?:\s+-e)?\s+(?:'[^']*'|"[^"]*"|\S+)|\b(?:rm|mv|cp|truncate)\b[^|;&]*?)\s*\S*\.keel\/(?:(?:questions|scope|features|baseline|project|reviews|architecture|proposals|tickets)\.json|history\.jsonl)/;
-
 /** `keel apply`, `keel reject`, `keel config set` and `keel ticket rank` are the owner's own acts, run from their terminal. */
 const OWNER_ACT_RE = /(?:^|[\s;&|(])(?:\S*\/)?keel["']?\s+(?:apply|reject|config\s+set|ticket\s+rank)\b/;
 
 const INTERPRETER_RE = /\b(?:python3?|node|perl|ruby|deno|bun|php)\b/;
 const KEEL_FILE_RE = new RegExp(`\\.keel/(?:${PROTECTED.map((f) => f.replace('.', '\\.')).join('|')})|\\.keel/project\\.json`);
+const OWNED_RE = new RegExp(`(?:^|/)\\.keel/(?:${[...PROTECTED, 'project.json'].map((f) => f.replace('.', '\\.')).join('|')})$`);
 const WRITE_CALL_RE = /\b(?:write|writeFile\w*|appendFile\w*|dump|replace|rename|unlink|remove|truncate)\s*\(|open\([^)]*,\s*['"][wax+]|\.write_text\(/;
 
-/** A script run inline (python -c, node -e, a heredoc) that names one of keel's files and writes. */
-function interpreterWritesKeel(command) {
-  return INTERPRETER_RE.test(command) && KEEL_FILE_RE.test(command) && WRITE_CALL_RE.test(command);
+/**
+ * A script run inline (python -c, node -e, a heredoc) that names one of keel's files and writes.
+ * A command that works only in folders of no keel project, and does not name this one, means other files.
+ */
+function interpreterWritesKeel(project, command, cwd) {
+  if (!INTERPRETER_RE.test(command) || !KEEL_FILE_RE.test(command) || !WRITE_CALL_RE.test(command)) return false;
+  return command.includes(project.root) || workFolders(command, cwd).some((d) => !d || findRoot(d));
+}
+
+/** Whether a written path is a file only the CLI writes, in this project or another. One that cannot be told is judged by its name. */
+function isKeelFile({ text, path: abs }) {
+  if (!OWNED_RE.test(abs ? abs.split(path.sep).join('/') : text)) return false;
+  return !abs || findRoot(path.dirname(path.dirname(abs))) !== null;
 }
 
 /**
@@ -89,7 +126,8 @@ export function judge(project, { rel, command, cwd, content }) {
     if (OWNER_ACT_RE.test(shellCode(command)) || /\/keel["']\s+(?:apply|reject|config\s+set|ticket\s+rank)\b/.test(command)) {
       return { allow: false, reason: 'Applying a proposal, changing a setting and ranking tickets are the owner\'s acts: the owner runs `keel apply <p-n>` (or `keel config set`, `keel ticket rank`) in their own terminal. Propose it instead (`keel propose --reason <why> -- <keel command>`) and tell the user what to run.' };
     }
-    if (KEEL_WRITE_RE.test(command) || interpreterWritesKeel(command)) {
+    const at = cwd ?? project.root;
+    if (writtenFiles(command, at, { removes: true }).some(isKeelFile) || interpreterWritesKeel(project, command, at)) {
       return { allow: false, reason: 'Files under .keel/ are written by the keel CLI only. Use `keel question …`, `keel feature …` or `keel scope …`.' };
     }
     if (cfg.mode === 'light') return { allow: true };
@@ -99,7 +137,9 @@ export function judge(project, { rel, command, cwd, content }) {
     if (INSTALL_RE.test(command) && !scope?.deps?.length) {
       return { allow: false, reason: 'Adding a dependency needs a decision. Write the record (`keel decision new`, kind engineering), then run `keel scope deps <ID>`.' };
     }
-    for (const target of writeTargets(command, cwd ?? project.root)) {
+    for (const { path: target } of writtenFiles(command, at)) {
+      // A path the command does not settle is not called a violation: the stop gate reads what really changed.
+      if (!target) continue;
       const r = path.relative(project.root, target).split(path.sep).join('/');
       if (r.startsWith('..') || path.isAbsolute(r)) continue;
       const v = judgeFile(project, scope, r, undefined);
@@ -138,7 +178,7 @@ function judgeFile(project, scope, rel, content) {
     return { allow: false, reason: `No feature is in progress, so code cannot change yet. Code belongs to a feature: run /keel:feature <id> (it registers the feature, its checks and its scope), or for an existing feature \`keel scope start <id>\`.` };
   }
   if (scope?.files && !matchesAny(rel, [...cfg.alwaysInScope, ...scope.files])) {
-    return { allow: false, reason: `${rel} is outside the scope of ${scope.feature} (${scope.files.join(', ')}). If the work truly needs it, run \`keel scope widen '<glob>' --reason '<why>'\`; otherwise stay in scope.` };
+    return { allow: false, reason: `${rel} is outside the scope of ${scope.feature} (${scope.files.join(', ')}). If the work truly needs it, run \`keel scope widen '<glob>' ['<glob>' …] --reason '<why>'\` once with every path it needs; otherwise stay in scope.` };
   }
   return { allow: true };
 }
@@ -166,76 +206,4 @@ export function shellCode(command) {
   s = s.replace(/'[^']*'/g, "'Q'");
   s = s.replace(/"(?:[^"\\]|\\.)*"/g, '"Q"');
   return s;
-}
-
-/** Splits a shell command into simple commands, each a list of words with quotes removed. Heredoc bodies are skipped. */
-function simpleCommands(command) {
-  const src = String(command).replace(/<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, '$3');
-  const cmds = [[]];
-  let word = null;
-  const end = () => { if (word !== null) { cmds.at(-1).push(word); word = null; } };
-  for (let i = 0; i < src.length; i++) {
-    const c = src[i];
-    if (c === "'") { const j = src.indexOf("'", i + 1); word = (word ?? '') + src.slice(i + 1, j === -1 ? src.length : j); i = j === -1 ? src.length : j; }
-    else if (c === '"') {
-      let j = i + 1; let v = '';
-      for (; j < src.length && src[j] !== '"'; j++) { if (src[j] === '\\' && j + 1 < src.length) j++; v += src[j]; }
-      word = (word ?? '') + v; i = j;
-    } else if (c === '\\' && i + 1 < src.length) { word = (word ?? '') + src[++i]; }
-    else if (/[;&|\n()]/.test(c)) { end(); if (cmds.at(-1).length) cmds.push([]); }
-    else if (/\s/.test(c)) end();
-    else word = (word ?? '') + c;
-  }
-  end();
-  return cmds.filter((c) => c.length);
-}
-
-/**
- * The files `sed -i` edits: every operand after the script. Options and their arguments are skipped
- * (`-e SCRIPT`, `-f FILE`, `-i SUFFIX`, BSD's `-i ''`), so a flag is never read as a file.
- */
-export function sedInPlaceTargets(command) {
-  const out = [];
-  for (let words of simpleCommands(command)) {
-    while (words.length && /^\w+=/.test(words[0])) words = words.slice(1);
-    if (!words.length || path.basename(words[0]) !== 'sed') continue;
-    let inPlace = false;
-    let scriptGiven = false;
-    const operands = [];
-    for (let i = 1; i < words.length; i++) {
-      const w = words[i];
-      if (w === '--') { operands.push(...words.slice(i + 1)); break; }
-      if (w === '-i' || w === '--in-place') {
-        inPlace = true;
-        // BSD sed takes the backup suffix as the next word; an empty word ('') can only be that.
-        if (words[i + 1] === '') i++;
-        continue;
-      }
-      if (/^-i./.test(w) || /^--in-place=/.test(w)) { inPlace = true; continue; }
-      if (w === '-e' || w === '-f' || w === '--expression' || w === '--file') { scriptGiven = true; i++; continue; }
-      if (/^--(?:expression|file)=/.test(w) || /^-[ef]./.test(w)) { scriptGiven = true; continue; }
-      if (/^-[A-Za-z]+$/.test(w)) { if (/i/.test(w)) inPlace = true; if (/[ef]$/.test(w)) { scriptGiven = true; i++; } continue; }
-      if (w.startsWith('--')) continue;
-      operands.push(w);
-    }
-    if (!inPlace) continue;
-    out.push(...(scriptGiven ? operands : operands.slice(1)).filter((t) => t && t !== '/dev/null' && !t.startsWith('$')));
-  }
-  return out;
-}
-
-/** The files a shell command writes: redirects, tee, sed -i, cp and mv targets, after a leading `cd`. */
-export function writeTargets(command, cwd) {
-  let base = cwd;
-  const raw = command;
-  command = shellCode(command);
-  const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?:&&|;)/.exec(command);
-  if (cd) base = path.resolve(cwd, cd[1].replace(/^["']|["']$/g, '').replace(/^~(?=\/|$)/, process.env.HOME ?? '~'));
-  const out = [];
-  const add = (t) => { if (t && !t.startsWith('&') && t !== '/dev/null' && !t.startsWith('$') && !/^["']Q["']$/.test(t)) out.push(path.resolve(base, t.replace(/^["']|["']$/g, ''))); };
-  for (const m of command.matchAll(/(?:^|[^<>&\d])>>?\s*(?!&)("[^"]+"|'[^']+'|[^\s;&|<>()]+)/g)) add(m[1]);
-  for (const m of command.matchAll(/\btee\s+(?:-a\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)/g)) add(m[1]);
-  for (const t of sedInPlaceTargets(raw)) out.push(path.resolve(base, t));
-  for (const m of command.matchAll(/\b(?:cp|mv)\s+(?:-\w+\s+)*(?:"[^"]+"|'[^']+'|\S+)\s+("[^"]+"|'[^']+'|[^\s;&|]+)/g)) add(m[1]);
-  return out;
 }

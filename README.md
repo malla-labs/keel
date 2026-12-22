@@ -11,14 +11,14 @@ The rules live in a small command-line tool and in hooks, not only in instructio
 | **Decisions before code** | When you state a rule ("refunds are 50% between 24 and 48 hours"), Claude writes a numbered decision record with your words quoted, checks it against earlier records, and supersedes what it replaces |
 | **One pattern for questions** | Product questions come as: one question, why it blocks, 2 to 4 options with one recommended, and the reversible default built meanwhile. Engineering questions Claude answers itself |
 | **Work is tickets** | Everything to do is a ticket `T-n`: work from your answers, bugs review confirms, ideas noticed along the way (a draft, not a lost chat line). One in progress at a time; "blocked" is computed; the order is yours. A ticket is done only when its checks are tested and verified |
-| **No code without a feature** | Code changes belong to a registered feature. The guard blocks edits outside the feature's files, dependency changes without a decision, and edits to keel's own records |
+| **No code without a feature** | Code changes belong to a registered feature. The guard blocks edits outside the feature's files (work in a scratch folder is free), dependency changes without a decision, and edits to keel's own records |
 | **Targeted tests** | Each feature has numbered checks; each check gets one test that cites it (`Covers: booking.cancel#2`). An uncited test fails |
 | **Architecture as records** | Init settles the stack and the modules with the owner, even in auto mode. Each module says what it may import, backed by a decision; `keel check` fails on an import across a boundary, and `docs/ARCHITECTURE.md` is generated |
 | **Quality gate** | `keel verify` runs your tests, lint and type check; `feature verified --run` records what keel itself ran. Review depth follows each feature's risk: quality for every change, security for sign-in, payments and anything strangers reach |
 | **Proven, not claimed** | "Built" is refused until every check has a test, a verification is recorded and still current, and the code cites its decisions. A stop gate keeps Claude working while `keel check` fails |
-| **Fresh-eyes review** | Reviewers that never saw the reasoning look for bugs and broken rules; a separate verifier confirms each finding. Findings are numbered records (`R-n`), and an open important one blocks "built" |
+| **Fresh-eyes review** | Reviewers that never saw the reasoning look for bugs and broken rules; a separate verifier confirms each finding. Findings are numbered records (`R-n`), and an open important one blocks "built". keel knows which code a review has read: it warns before a pull request with unread code, and refuses it for high-risk features |
 | **Work and proof, apart** | Per feature: work from tickets (done, open, blocked) and proof from tests (checks tested, verified or stale), never blended into one percent. Computed from the files |
-| **Teams** | Owners are known by their git identity, so a teammate's session cannot accept product rules. keel's records merge as data across branches (colliding numbers are renumbered), each feature shows who holds it, and `keel ci github` runs the same checks on every pull request |
+| **Teams** | Owners are known by their git identity, so a teammate's session cannot accept product rules. Parallel worktrees never take the same decision number, keel's records merge as data across branches (other colliding numbers are renumbered), each feature shows who holds it, and `keel ci github` runs the same checks on every pull request |
 | **Git hooks** | The same checks for people and other tools: pre-commit, commit-msg (adds the feature and the ticket), pre-push |
 
 ## Install
@@ -71,7 +71,7 @@ Next up: T-3 Refund nothing under 24 hours (booking.cancel)
 
 ## How it is tested
 
-- **Unit tests** (`npm test`): 111 tests, one per guarantee the CLI makes.
+- **Unit tests** (`npm test`): 129 tests, one per guarantee the CLI makes.
 - **Scenario evals** (`node evals/run.mjs`): 15 scenarios run as real headless Claude Code sessions and graded with code (files, git and `keel check`), not by a model. Each scenario passes 3 runs out of 3: recording a rule, a conflicting rule, asking and answering questions, building a feature, widening a scope, adding a dependency, reviewing planted bugs, adopting a project, committing through the git hooks, registering a new project from a brief, fixing a bug, a flaky test, an idea mentioned mid-ticket that must become a ticket instead of code, and a request that conflicts with an accepted rule.
 
 ```bash
@@ -83,7 +83,7 @@ node evals/run.mjs --only review,bugfix --runs 1
 
 ```
 bin/keel          the CLI (no dependencies)
-src/              decisions, questions, features, tickets, scope and guard, check, state and proof, git hooks, scan
+src/              decisions, questions, features, tickets, scope and guard, review gate, check, state and proof, git hooks, scan
 skills/           /keel:init, adopt, decide, ask, answer, state, ticket, feature, verify, review
 agents/           reviewer, verifier
 hooks/hooks.json  session brief, prompt reminder, guard, stop gate

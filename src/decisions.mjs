@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fail, matchesAny, slugify, today, walk, writeText } from './util.mjs';
 import { ownerNames, requireOwner } from './team.mjs';
+import { peekNumber, takeNumber } from './ids.mjs';
 
 const ID_RE = /^([A-Z])-(\d+)$/;
 // The "who" part may carry its own commas ("the lead, on the owner's request"); the date is always last.
@@ -107,10 +108,19 @@ export function indexDecisions(records) {
   return byId;
 }
 
-export function nextId(project, letter) {
+function highestHere(project, letter) {
   if (!project.cfg.areas[letter]) fail(`Area "${letter}" is not configured.`, `Configured areas: ${areaList(project.cfg)}.`);
-  const nums = loadDecisions(project).filter((r) => r.id?.startsWith(letter + '-')).map((r) => parseId(r.id).num);
-  return formatId(letter, nums.length ? Math.max(...nums) + 1 : 1);
+  return Math.max(0, ...loadDecisions(project).filter((r) => r.id?.startsWith(letter + '-')).map((r) => parseId(r.id).num));
+}
+
+/** The next free id, only shown: the number is taken when the record is written. */
+export function nextId(project, letter) {
+  return formatId(letter, peekNumber(project, letter, highestHere(project, letter)));
+}
+
+/** Takes the next free id, so no other worktree of this repository gets it. */
+function takeId(project, letter) {
+  return formatId(letter, takeNumber(project, letter, highestHere(project, letter)));
 }
 
 export function areaList(cfg) {
@@ -156,10 +166,8 @@ export function newDecision(project, opts) {
       requireOwner(project, by, `supersedes product rule ${old.id}`);
     }
   }
-  const id = nextId(project, letter);
   const slug = slugify(title);
   if (!slug) fail('The title has no letters or digits to make a file name from.');
-  const file = path.join(paths.decisions, area.folder, `${id}-${slug}.md`);
   const body = {
     Context: opts.context,
     Decision: opts.decision,
@@ -173,6 +181,9 @@ export function newDecision(project, opts) {
   if (old) body.Context = `Replaces ${old.id} (${old.title}).` + (body.Context ? `\n\n${body.Context}` : '');
   if (!String(body.Decision ?? '').trim()) fail('--decision is required: the rule, stated exactly, with every number and its unit.');
   if (!String(body.Why ?? '').trim()) body.Why = `Unknown. Needs the owner's answer: why ${title.charAt(0).toLowerCase() + title.slice(1)}?`;
+  // Taken last, when nothing can refuse the record any more: a refused one spends no number.
+  const id = takeId(project, letter);
+  const file = path.join(paths.decisions, area.folder, `${id}-${slug}.md`);
   let text = `# ${id}: ${title}\n\nStatus: ${status} (${by}, ${date})\nKind: ${kind}\n`;
   for (const s of SECTIONS) text += `\n## ${s}\n\n${String(body[s] ?? 'Not recorded.').trim()}\n`;
   text += `\n## Revision\n\nNone.\n`;
@@ -218,7 +229,7 @@ export function renumberRecord(project, recordFile, refs) {
   const rec = parseRecord(abs, fs.readFileSync(abs, 'utf8'));
   if (!rec.id) fail(`${recordFile} is not a decision record.`);
   const { letter } = parseId(rec.id);
-  const id = nextId(project, letter);
+  const id = takeId(project, letter);
   const target = path.join(path.dirname(abs), path.basename(abs).replace(rec.id, id));
   const text = fs.readFileSync(abs, 'utf8').replace(new RegExp(`^# ${rec.id}:`), `# ${id}:`);
   fs.writeFileSync(target, text);

@@ -13,11 +13,17 @@ function file(project) {
 
 export function loadReviews(project) {
   const store = readJSON(file(project), EMPTY);
-  return { lastId: store.lastId ?? 0, findings: store.findings ?? [] };
+  return { lastId: store.lastId ?? 0, findings: store.findings ?? [], reviewed: store.reviewed ?? {} };
 }
 
 function save(project, store) {
-  writeJSON(file(project), store);
+  const { reviewed, ...rest } = store;
+  writeJSON(file(project), { ...rest, ...(Object.keys(reviewed ?? {}).length ? { reviewed } : {}) });
+}
+
+/** Replaces the record of which file contents a review has read: { path: { blob, at } }. */
+export function saveReviewed(project, reviewed) {
+  save(project, { ...loadReviews(project), reviewed });
 }
 
 function parseRef(ref) {

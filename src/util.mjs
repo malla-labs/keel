@@ -110,6 +110,15 @@ export function walk(root, ignore = []) {
   return out.sort();
 }
 
+/** What a git command prints, or null when it fails (no git, no repository, no such ref). */
+export function gitOut(root, args, input) {
+  try {
+    return execFileSync('git', args, { cwd: root, encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
 /** Files changed against HEAD plus untracked ones, or null outside a git repo. */
 export function gitChanged(root) {
   try {

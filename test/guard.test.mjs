@@ -213,3 +213,102 @@ test('sed -i: options and their arguments are never read as files; a file outsid
   assert.doesNotMatch(out.err, /-e is outside/);
   assert.equal((await bash("sed -i 's/a/b/' src/pay/a.ts src/other/b.ts")).code, 2);
 });
+
+// The refused commands of 2026-12-21 on a project with seven parallel sessions, and what must stay refused.
+test('work in a scratch folder is never refused, however the command gets there', async () => {
+  const dir = await scoped();
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const s = fs.mkdtempSync(path.join(os.tmpdir(), 'scratch-'));
+  const free = [
+    `cd ${s}\ncat > seed2.py <<'E'\nimport sys; sys.argv=['x','none']\nprint("a > b")\nE\npython3 seed2.py`,
+    `S=${s}; W=${dir}; cd $S\nsed -i '' "s|^const a={}|x \\$1|" seed.mjs\ncat > lib.mjs <<EOF\nconst r = '$W/package.json'\nEOF`,
+    `cd ${dir}; cat a.ts | head -7; cd ${s}; node seed.mjs 2>&1 | tail -4; (node base.mjs > base.out 2>&1 & p=$!; for i in $(seq 100); do kill -0 $p 2>/dev/null || break; done); cut -c1-9 base.out`,
+    `(cd ${s} && echo x > in-subshell.ts)`,
+    `cd "$SOMEWHERE" && echo x > note.ts`,
+    `D=$(mktemp -d); echo x > "$D/a.ts"; cp src/a.ts $D/`,
+    `echo x > ${s}/a.ts`,
+  ];
+  for (const c of free) {
+    const r = await keel(dir, ['hook', 'guard'], bash(dir, c));
+    assert.equal(r.code, 0, `${c}\n${r.err}`);
+  }
+  // Leaving the subshell or the scratch folder is back in the project.
+  for (const c of [`(cd ${s} && ls)\necho x > src/payments/a.ts`, `cd ${s}\ncd ${dir}\necho x > src/payments/a.ts`, `W=${dir}\ncd ${s}\necho x > $W/src/payments/a.ts`]) {
+    assert.equal((await keel(dir, ['hook', 'guard'], bash(dir, c))).code, 2, c);
+  }
+});
+
+test('variables the command sets are read; one it cannot know is not called a violation', async () => {
+  const dir = await scoped();
+  const run = (c) => keel(dir, ['hook', 'guard'], bash(dir, c));
+  assert.equal((await run("cd docs/decisions/platform\nB=a-rule.md\nmv P-757-$B P-755-$B && sed -i '' '1s/^# P-757:/# P-755:/' P-755-$B; cd ../../..")).code, 0);
+  assert.equal((await run('for f in a b; do echo x > src/payments/$f.ts; done')).code, 0);
+  const out = await run('P=src/payments\necho x > "$P/pay.ts"');
+  assert.equal(out.code, 2);
+  assert.match(out.err, /src\/payments\/pay\.ts is outside/);
+});
+
+test('a redirect after sed -i is not a file it edits; copies into a folder are judged by the file they make', async () => {
+  const dir = await scoped();
+  const run = (c) => keel(dir, ['hook', 'guard'], bash(dir, c));
+  write(dir, 'src/bookings/a.ts', '');
+  assert.equal((await run("sed -i '' 's/a/b/' src/bookings/a.ts docs/N1CO.md 2>/dev/null; git add -A")).code, 0);
+  assert.equal((await run('cp /tmp/a.ts src/bookings')).code, 0);
+  assert.match((await run('cp /tmp/a.ts /tmp/b.ts src/payments/')).err, /src\/payments\/a\.ts is outside/);
+  assert.equal((await run('[[ 2 > 1 ]] && echo $((3 > 2)) # it\'s > fine')).code, 0);
+  assert.equal((await run('git commit -m "$(cat <<\'EOF\'\nit\'s (a > b)\nEOF\n)"')).code, 0);
+});
+
+test('reading keel\'s files is free; writing them is refused from any folder and in any shape', async () => {
+  const dir = await scoped();
+  const run = (c) => keel(dir, ['hook', 'guard'], bash(dir, c));
+  for (const c of [
+    'S=/tmp/x; cp .keel/features.json $S/before.json; git show HEAD:.keel/features.json > $S/head.json',
+    "mv docs/a.md docs/b.md\nkeel decision renumber docs/b.md --refs '.keel/features.json'",
+    "cd /tmp && python3 - <<'E'\nopen('x','w').write('.keel/features.json')\nE",
+  ]) {
+    const r = await run(c);
+    assert.equal(r.code, 0, `${c}\n${r.err}`);
+  }
+  for (const c of [
+    'rm .keel/tickets.json', 'mv .keel/tickets.json /tmp/t.json', 'cp /tmp/tickets.json .keel/', 'cp /tmp/t.json ".keel/tickets.json" 2>/dev/null',
+    'cd .keel\necho x >> history.jsonl', 'echo x | tee -a .keel/history.jsonl', "sed -i '' 's/a/b/' .keel/features.json", 'truncate -s 0 .keel/reviews.json',
+    'echo x > $ROOT/.keel/scope.json', "bash -c 'echo x > .keel/scope.json'", 'ls | xargs rm .keel/scope.json', 'sudo rm -f .keel/scope.json', `cd /tmp && rm ${dir}/.keel/scope.json`,
+    "node -e 'require(\"fs\").writeFileSync(\".keel/tickets.json\", \"{}\")'",
+  ]) {
+    const r = await run(c);
+    assert.equal(r.code, 2, c);
+    assert.match(r.err, /written by the keel CLI only/, c);
+  }
+});
+
+test('one widen takes several globs with one reason, as one event; what is in scope already is not added', async () => {
+  const dir = await scoped();
+  const r = JSON.parse((await keel(dir, ['scope', 'widen', 'src/payments/**', 'src/{a,b}/**', 'docs/notes.md', 'src/bookings/x/**', '--reason', 'the refund'])).out);
+  assert.deepEqual(r.added, ['src/payments/**', 'src/{a,b}/**']);
+  assert.deepEqual(r.already, ['docs/notes.md', 'src/bookings/x/**']);
+  const events = () => read(dir, '.keel/history.jsonl').split('\n').filter((l) => l.includes('scope.widen')).map((l) => JSON.parse(l));
+  assert.deepEqual(events().map((e) => [e.glob, e.reason]), [['src/payments/**,src/{a,b}/**', 'the refund']]);
+  assert.equal((await keel(dir, ['hook', 'guard'], edit(dir, 'src/b/x.ts'))).code, 0);
+  await keel(dir, ['scope', 'widen', 'src/payments/pay.ts', '--reason', 'again']);
+  assert.equal(events().length, 1);
+  assert.match((await keel(dir, ['scope', 'widen', '--reason', 'x'])).err, /Name the globs/);
+});
+
+test('a scope that does not fit the ticket is said at the start, and when it keeps growing for another ticket', async () => {
+  const dir = await project();
+  write(dir, 'src/admin/verify.ts', '');
+  await keel(dir, ['feature', 'add', 'host.requests', '--title', 'Requests', '--files', 'src/host/**']);
+  await keel(dir, ['feature', 'add', 'admin.verify', '--title', 'Verification', '--files', 'src/admin/**']);
+  await keel(dir, ['ticket', 'add', 'Reject for good in src/admin/verify.ts', '--feature', 'host.requests', '--accept', 'A final rejection stays']);
+  await keel(dir, ['ticket', 'add', 'Allow one more attempt', '--feature', 'admin.verify', '--accept', 'One more attempt is allowed']);
+  const start = JSON.parse((await keel(dir, ['ticket', 'start', 'T-1'])).out);
+  assert.deepEqual(start.scope, ['src/host/**']);
+  assert.match(start.notice, /T-1 names src\/admin\/verify\.ts, outside the scope of host\.requests/);
+  await keel(dir, ['ticket', 'stop', 'T-1']);
+  const w = JSON.parse((await keel(dir, ['scope', 'widen', 'src/admin/**', 'db/**', 'api/**', '--reason', 'T-2'])).out);
+  assert.match(w.notice, /grown by 3 paths[\s\S]*T-2 admin\.verify/);
+  await keel(dir, ['scope', 'clear']);
+  assert.equal(JSON.parse((await keel(dir, ['ticket', 'start', 'T-2'])).out).notice, undefined);
+});
