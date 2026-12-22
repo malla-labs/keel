@@ -483,8 +483,8 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         return 0;
       }
       case 'progress':
-        // Removed in 0.12: kept one release so scripts keep working.
-        io.err('keel: `keel progress` is now `keel state`; it will be removed in 0.13.');
+        // Removed in 0.12: kept for now so scripts keep working.
+        io.err('keel: `keel progress` is now `keel state`; it will be removed in a later version.');
       // falls through
       case 'state': {
         if (cmd === 'state' && sub === 'mark') { json(markState(project, { after: one(opts.after, 'after') })); return 0; }
