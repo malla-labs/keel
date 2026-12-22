@@ -264,7 +264,7 @@ test('repair raises lastId to the highest number present and changes nothing els
   await keel(dir, ['ticket', 'drop', 'T-2', '--reason', 'not needed']);
   const right = read(dir, '.keel/tickets.json');
   const history = read(dir, '.keel/history.jsonl');
-  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [] });
+  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [], relinked: [] });
   assert.equal(read(dir, '.keel/tickets.json'), right);
   assert.equal(read(dir, '.keel/history.jsonl'), history);
 
@@ -272,10 +272,89 @@ test('repair raises lastId to the highest number present and changes nothing els
   assert.match((await keel(dir, ['check'])).out, /T-2: number is above lastId 1: run `keel repair`/);
   const guard = await keel(dir, ['hook', 'guard'], JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command: '/some/where/bin/keel repair' } }));
   assert.equal(guard.code, 0, guard.err);
-  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [{ store: 'tickets', from: 1, to: 2 }] });
+  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [{ store: 'tickets', from: 1, to: 2 }], relinked: [] });
   assert.equal(read(dir, '.keel/tickets.json'), right);
   const event = JSON.parse(read(dir, '.keel/history.jsonl').trim().split('\n').at(-1));
   assert.deepEqual([event.type, event.raised], ['store.repair', [{ store: 'tickets', from: 1, to: 2 }]]);
   assert.doesNotMatch((await keel(dir, ['check'])).out, /above lastId/);
   assert.equal(JSON.parse((await keel(dir, ['ticket', 'add', 'Refund half of it'])).out).id, 'T-3');
+});
+
+/** A project whose T-1 and T-2 came from R-1 and R-2, with the findings then renumbered as a merge does. */
+async function movedFindings() {
+  const dir = await project();
+  const { write } = await import('./helpers.mjs');
+  for (const f of ['a.mine', 'b.theirs']) await keel(dir, ['feature', 'add', f, '--title', f]);
+  const add = (feature, summary) => keel(dir, ['review', 'add', '--feature', feature, '--severity', 'important', '--verdict', 'confirmed', '--summary', summary]);
+  await add('b.theirs', 'The refund is sent twice');
+  await add('b.theirs', 'The fee is read in cents');
+  const store = JSON.parse(read(dir, '.keel/reviews.json'));
+  const own = [{ ...store.findings[0], uid: 'own1', feature: 'a.mine', summary: 'The login loops' }, { ...store.findings[1], uid: 'own2', feature: 'a.mine', summary: 'The logo is cut' }];
+  const save = (findings) => write(dir, '.keel/reviews.json', JSON.stringify({ lastId: 4, findings }, null, 2) + '\n');
+  const theirs = store.findings.map((f) => ({ ...f, id: f.id + 2 }));
+  save([...own, ...theirs]);
+  return { dir, save, own, theirs, from: () => JSON.parse(read(dir, '.keel/tickets.json')).open.map((t) => t.from) };
+}
+
+test('repair points a ticket back to its renumbered finding, and check says so before', async () => {
+  const { dir, from } = await movedFindings();
+  assert.deepEqual(from(), ['R-1', 'R-2']);
+  assert.match((await keel(dir, ['check'])).out, /WARN {2}T-1: comes from R-3, not R-1 \(renumbered in a merge\): run `keel repair`/);
+  const r = JSON.parse((await keel(dir, ['repair'])).out);
+  assert.deepEqual(r, { raised: [], relinked: [{ ticket: 'T-1', from: 'R-1', to: 'R-3' }, { ticket: 'T-2', from: 'R-2', to: 'R-4' }] });
+  assert.deepEqual(from(), ['R-3', 'R-4']);
+  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [], relinked: [] });
+  assert.doesNotMatch((await keel(dir, ['check'])).out, /renumbered in a merge/);
+});
+
+test('repair lists a finding link it cannot settle and does not change it', async () => {
+  const { dir, save, own, theirs, from } = await movedFindings();
+  // T-1: two findings fit. T-2: the summary was reworded, so none does.
+  save([...own, theirs[0], { ...theirs[0], id: 5, uid: 'copy' }, { ...theirs[1], summary: 'The fee is wrong' }]);
+  const before = read(dir, '.keel/tickets.json');
+  const r = JSON.parse((await keel(dir, ['repair'])).out);
+  assert.deepEqual(r.relinked, []);
+  assert.deepEqual(r.unclear, [{ ticket: 'T-1', from: 'R-1' }, { ticket: 'T-2', from: 'R-2' }]);
+  assert.match(r.notice, /Not changed/);
+  assert.equal(read(dir, '.keel/tickets.json'), before);
+  assert.deepEqual(from(), ['R-1', 'R-2']);
+});
+
+test('a real merge of two branches keeps each ticket on its own finding', async () => {
+  const { gitRepo } = await import('./helpers.mjs');
+  const dir = await project();
+  for (const f of ['a.mine', 'b.theirs']) await keel(dir, ['feature', 'add', f, '--title', f]);
+  const git = gitRepo(dir);
+  await keel(dir, ['githooks', 'install']);
+  git('add', '-A');
+  git('commit', '-qm', 'hooks', '--no-verify');
+  const side = async (branch, feature, summary) => {
+    git('checkout', '-qb', branch, 'main');
+    await keel(dir, ['review', 'add', '--feature', feature, '--severity', 'important', '--verdict', 'confirmed', '--summary', summary]);
+    git('add', '-A');
+    git('commit', '-qm', branch, '--no-verify');
+  };
+  await side('theirs', 'b.theirs', 'The refund is sent twice');
+  await side('mine', 'a.mine', 'The login loops');
+  git('merge', '-q', '--no-edit', 'theirs');
+  // The installed hook runs the keel on PATH when there is one: run this one.
+  const hook = spawnSync(process.execPath, [KEEL, 'hook', 'git', 'post-merge'], { cwd: dir, encoding: 'utf8' });
+  assert.match(hook.stderr, /T-2 now comes from R-2 \(was R-1\)/);
+  const tickets = JSON.parse(read(dir, '.keel/tickets.json')).open;
+  const findings = JSON.parse(read(dir, '.keel/reviews.json')).findings;
+  assert.equal(tickets.length, 2);
+  for (const t of tickets) assert.equal(findings.find((f) => `R-${f.id}` === t.from).summary, t.title);
+});
+
+test('merge: their tickets keep naming each other after a renumber; ours are left alone', async () => {
+  const { mergeStore } = await import('../src/team.mjs');
+  const t = (id, uid, more = {}) => ({ id, uid, after: [], ...more });
+  const base = { lastId: 1, open: [t(1, 'a')], closed: [] };
+  const ours = { lastId: 3, open: [t(1, 'a'), t(2, 'b'), t(3, 'c', { after: ['T-2'] })], closed: [] };
+  const theirs = { lastId: 3, open: [t(1, 'a'), t(3, 'e', { after: ['T-2', 'T-1', 'Q-2'], from: 'T-2' })], closed: [t(2, 'd')] };
+  const { merged } = mergeStore('tickets', base, ours, theirs);
+  const by = Object.fromEntries([...merged.open, ...merged.closed].map((x) => [x.uid, x]));
+  assert.deepEqual(by.c.after, ['T-2']);
+  assert.deepEqual(by.e.after, [`T-${by.d.id}`, 'T-1', 'Q-2']);
+  assert.equal(by.e.from, `T-${by.d.id}`);
 });

@@ -12,7 +12,7 @@ import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeature
 import { allowDeps, clearScope, followFeatureFiles, judge, loadScope, pathsOutside, startScope, widenScope } from './scope.mjs';
 import { program, readShell, workFolders } from './shell.mjs';
 import { markReviewed, reviewNeeded } from './reviewgate.mjs';
-import { repairLastIds } from './repair.mjs';
+import { repairFindingLinks, repairLastIds } from './repair.mjs';
 import { asksHelp, checkOptions, usage } from './usage.mjs';
 import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
 import { brief, markState, renderState, writeSummary } from './state.mjs';
@@ -94,7 +94,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel apply <p-n> | reject <p-n> --reason WHY   (the owner, from their own terminal; Claude's guard refuses these)
   keel config show [KEY] | set KEY VALUE   (.keel/project.json; set is the owner's, usually through a proposal)
   keel state mark [--after HEADING]   (adopt a hand-written state file: keel adds and owns only its marked block)
-  keel repair                     (raise a store's lastId to its highest number, when an old merge left it too low)
+  keel repair                     (after a merge: raise a lastId that is too low, and point tickets back to their renumbered findings)
   keel render
   keel brief
   keel hook guard|brief|prompt|stop      (for Claude Code hooks; reads the event on stdin)
@@ -183,8 +183,9 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
     if (cmd === 'repair') {
       // Before anything else that could number an item from a `lastId` that is too low.
       const raised = repairLastIds(project);
-      if (raised.length) logEvent(project, 'store.repair', { raised });
-      json({ raised });
+      const { wrong: relinked, unclear } = repairFindingLinks(project);
+      if (raised.length || relinked.length) logEvent(project, 'store.repair', { ...(raised.length ? { raised } : {}), ...(relinked.length ? { relinked } : {}) });
+      json({ raised, relinked, ...(unclear.length ? { unclear, notice: 'Each of these tickets names a finding that is missing or belongs to another feature, and nothing settles which was meant. Not changed.' } : {}) });
       return 0;
     }
     // keel before 0.12 kept work from answers on each feature: it becomes draft tickets, once.
@@ -740,6 +741,12 @@ function gitHook(kind, arg, io, extra = []) {
   if (kind === 'post-merge') {
     // Generated files kept "ours" during the merge are rewritten from the merged records.
     renderOpenQuestions(project);
+    // The findings and the tickets merged apart, so a renumbered finding's ticket still has the old number.
+    const { wrong: relinked } = repairFindingLinks(project);
+    if (relinked.length) {
+      logEvent(project, 'store.repair', { relinked });
+      io.err(`keel post-merge: ${relinked.map((l) => `${l.ticket} now comes from ${l.to} (was ${l.from})`).join('; ')}. Commit .keel/ with it.`);
+    }
     // The state also follows the code (a verification goes stale), so any pull can put it behind. A fast-forward
     // merged nothing: rewriting it would only leave a change the person who pulled did not make.
     if (!lastMergeWasFastForward(root)) renderState(project);

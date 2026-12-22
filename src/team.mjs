@@ -141,6 +141,14 @@ function mergeNumbered(kind, base, ours, theirs) {
     }
     merged.closed = closed.sort((a, b) => a.id - b.id);
   }
+  if (kind === 'tickets' && renumbered.length) {
+    // Their tickets name each other by their old numbers.
+    const to = new Map(renumbered.map((r) => [`T-${r.from}`, `T-${r.to}`]));
+    const kept = new Set([...O, ...ourClosed]);
+    const follow = (x) => (kept.has(x) ? x : { ...x, ...(to.has(x.from) ? { from: to.get(x.from) } : {}), ...(x.after ? { after: x.after.map((a) => to.get(a) ?? a) } : {}) });
+    merged.open = merged.open.map(follow);
+    merged.closed = merged.closed.map(follow);
+  }
   merged.lastId = next; // after the closed items: they may have been renumbered too
   return { merged, renumbered };
 }
