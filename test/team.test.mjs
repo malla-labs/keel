@@ -336,8 +336,8 @@ test('a real merge of two branches keeps each ticket on its own finding', async 
   };
   await side('theirs', 'b.theirs', 'The refund is sent twice');
   await side('mine', 'a.mine', 'The login loops');
-  git('merge', '-q', '--no-edit', 'theirs');
-  // The installed hook runs the keel on PATH when there is one: run this one.
+  // The installed hook runs the keel on PATH when there is one: merge without it, then run this one.
+  git('-c', 'core.hooksPath=/dev/null', 'merge', '-q', '--no-edit', 'theirs');
   const hook = spawnSync(process.execPath, [KEEL, 'hook', 'git', 'post-merge'], { cwd: dir, encoding: 'utf8' });
   assert.match(hook.stderr, /T-2 now comes from R-2 \(was R-1\)/);
   const tickets = JSON.parse(read(dir, '.keel/tickets.json')).open;

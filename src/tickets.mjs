@@ -479,7 +479,8 @@ export function ticketProblems(project, { scope, cov } = {}) {
     const open = OPEN.includes(t.status);
     if (open !== store.open.includes(t)) errors.push({ where: where(t), message: `is ${t.status} but stored in the ${open ? 'closed' : 'open'} list` });
     if (t.feature && !features[t.feature]) errors.push({ where: where(t), message: `names feature "${t.feature}", which does not exist` });
-    if (t.status !== 'draft' && !t.feature) errors.push({ where: where(t), message: `is ${t.status} but names no feature` });
+    // A draft may lack a feature, so one dropped before it was ready does too.
+    if (!['draft', 'dropped'].includes(t.status) && !t.feature) errors.push({ where: where(t), message: `is ${t.status} but names no feature` });
     const from = t.from ?? '';
     if (from && open) {
       const gone = (/^Q-/.test(from) && !qids.has(Number(from.slice(2)))) || (/^R-/.test(from) && !findings.has(Number(from.slice(2))))

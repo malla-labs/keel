@@ -318,3 +318,12 @@ test('a feature that takes new files while its scope is open widens that scope t
   await keel(dir, ['feature', 'add', 'payments.refund', '--title', 'Refund a payment', '--files', 'src/payments/**']);
   assert.equal((await out(dir, ['feature', 'set', 'payments.refund', '--files', 'src/payouts/**', '--reason', 'payouts too'])).scopeAdded, undefined);
 });
+
+test('a draft without a feature can be dropped, and check accepts it', async () => {
+  const dir = await project();
+  await keel(dir, ['ticket', 'add', 'Refund the card once']);
+  assert.equal((await keel(dir, ['ticket', 'drop', 'T-1', '--reason', 'not needed'])).code, 0);
+  const r = await keel(dir, ['check']);
+  assert.doesNotMatch(r.out, /names no feature/);
+  assert.equal(r.code, 0, r.out);
+});
