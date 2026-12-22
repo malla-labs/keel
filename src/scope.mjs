@@ -29,6 +29,17 @@ export function startScope(project, featureId, extra, { take = false } = {}) {
   return scope;
 }
 
+/** A feature that owns new globs while its scope is open: the scope takes them too. Returns the globs added. */
+export function followFeatureFiles(project, featureId, globs) {
+  const scope = loadScope(project);
+  if (scope?.feature !== featureId || !scope.files) return [];
+  const added = globs.filter((g) => !scope.files.includes(g));
+  if (!added.length) return [];
+  scope.files = [...scope.files, ...added];
+  writeJSON(project.paths.scope, scope);
+  return added;
+}
+
 export function widenScope(project, glob, reason) {
   const scope = loadScope(project);
   if (!scope) fail('No scope is active.', 'Start one with `keel scope start <feature>`.');

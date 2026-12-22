@@ -189,6 +189,64 @@ export function promoteTicket(project, ref, opts) {
   return { id: `T-${t.id}`, status: t.status, checks: t.checks, ...(added.length ? { added } : {}) };
 }
 
+/**
+ * Changes an open ticket: its title, what it waits on, and its checks. New acceptance lines become
+ * checks of its feature (a draft keeps them until it is promoted). A ready or in-progress ticket keeps
+ * at least one check; a check removed from the feature can be removed from the ticket.
+ */
+export function setTicket(project, ref, opts) {
+  const store = loadTickets(project);
+  const t = find(store, ref);
+  if (!OPEN.includes(t.status)) fail(`T-${t.id} is ${t.status}; only open tickets change.`, 'Open a new ticket for further work.');
+  if (t.status === 'doing' && !isHolder(project, t.holder)) fail(`T-${t.id} is held by ${t.holder?.by ?? 'nobody'}; only they change it while it is in progress.`);
+  const features = loadFeatures(project);
+  const changed = [];
+  if (opts.title) {
+    const title = String(opts.title).trim();
+    if (title.length < 8 || /[\n\r]/.test(title)) fail('--title must say what is to be done, in one sentence.');
+    t.title = title;
+    changed.push('title');
+  }
+  const after = lines(opts.after).map((a) => a.toUpperCase());
+  if (after.length) {
+    validateLinks(project, store, { after }, t.id);
+    t.after = [...new Set([...(t.after ?? []), ...after])];
+    changed.push('after');
+  }
+  const removeAfter = lines(opts.removeAfter).map((a) => a.toUpperCase());
+  if (removeAfter.length) {
+    const unknown = removeAfter.filter((a) => !(t.after ?? []).includes(a));
+    if (unknown.length) fail(`T-${t.id} does not wait on ${unknown.join(', ')}.`);
+    t.after = t.after.filter((a) => !removeAfter.includes(a));
+    changed.push('after');
+  }
+  const remove = lines(opts.removeCheck).map((r) => (/^#?\d+$/.test(r) ? `${t.feature}#${r.replace(/^#/, '')}` : r));
+  if (remove.length) {
+    const unknown = remove.filter((r) => !t.checks.includes(r));
+    if (unknown.length) fail(`T-${t.id} does not name ${unknown.join(', ')}.`, `Its checks: ${t.checks.join(', ') || 'none'}.`);
+    t.checks = t.checks.filter((r) => !remove.includes(r));
+    changed.push('checks');
+  }
+  const accept = lines(opts.accept);
+  const added = [];
+  if (accept.length) {
+    if (t.kind === 'debt') fail('A debt ticket changes no behaviour, so it adds no acceptance lines: name the checks it must keep passing with --check.');
+    if (t.status === 'draft') t.accept = [...(t.accept ?? []), ...accept];
+    else t.checks = [...new Set([...t.checks, ...acceptToChecks(features, t.feature, accept, added)])];
+    changed.push('checks');
+  }
+  if (lines(opts.check).length) {
+    if (!t.feature) fail('--check needs a feature: promote the draft with --feature first.');
+    t.checks = [...new Set([...t.checks, ...checkRefs(features, t.feature, opts.check)])];
+    changed.push('checks');
+  }
+  if (!changed.length) fail('Nothing to change.', 'Give --title, --accept, --check, --remove-check, --after or --remove-after.');
+  if (t.status !== 'draft' && !t.checks.length) fail(`T-${t.id} would name no check, so nothing would prove it.`, 'Add one with --accept or --check before removing the last.');
+  if (added.length) saveFeatures(project, features);
+  save(project, store);
+  return { id: `T-${t.id}`, status: t.status, changed: [...new Set(changed)], checks: t.checks, ...(added.length ? { added } : {}), ...(remove.length ? { removed: remove } : {}) };
+}
+
 /** Why a ticket cannot move now: unfinished tickets it waits on, open questions it waits on. */
 export function blockers(project, t, store = loadTickets(project), questions = loadQuestions(project)) {
   const out = [];
@@ -225,7 +283,14 @@ export function startTicket(project, ref, { take = false, startScope, loadScope 
   const t = find(store, ref);
   if (t.status === 'draft') fail(`T-${t.id} is a draft.`, `Promote it first: \`keel ticket promote T-${t.id} --feature <id> --accept "<behaviour>"\`.`);
   if (!['ready', 'doing'].includes(t.status)) fail(`T-${t.id} is ${t.status}.`);
-  if (t.status === 'doing' && isHolder(project, t.holder)) return { id: `T-${t.id}`, status: 'doing', feature: t.feature, already: true };
+  if (t.status === 'doing' && isHolder(project, t.holder)) {
+    // Already yours: starting it again reopens its scope if it was cleared, and changes nothing else.
+    const open = loadScope(project);
+    if (open?.feature === t.feature) return { id: `T-${t.id}`, status: 'doing', feature: t.feature, already: true };
+    if (open?.feature) fail(`The scope of ${open.feature} is active; T-${t.id} belongs to ${t.feature}.`, 'Finish that work and run `keel scope clear` first.');
+    startScope(project, t.feature, undefined, { take });
+    return { id: `T-${t.id}`, status: 'doing', feature: t.feature, already: true, scopeStarted: true };
+  }
   if (t.holder && !isHolder(project, t.holder) && !take) {
     fail(`T-${t.id} is held by ${t.holder.by} since ${t.holder.since}.`, `Agree with them first; then \`keel ticket start T-${t.id} --take\` records that you took it over.`);
   }

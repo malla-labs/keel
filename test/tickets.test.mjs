@@ -257,3 +257,64 @@ test('check reports a ticket that points at nothing', async () => {
   assert.match(r.out, /T-1: waits on T-7, which does not exist/);
   assert.match(r.out, /T-1: names check booking\.cancel#9, which does not exist/);
 });
+
+test('starting your own ticket again reopens its scope after a clear', async () => {
+  const dir = await feature();
+  await out(dir, ['ticket', 'add', 'Refund half between 24 and 48 hours', '--feature', 'booking.cancel', '--accept', HALF]);
+  await out(dir, ['ticket', 'start', 'T-1']);
+  await out(dir, ['scope', 'clear']);
+  assert.match((await keel(dir, ['check'])).out, /T-1: is in progress \(yours\) but the scope of booking\.cancel is not open/);
+  const r = await out(dir, ['ticket', 'start', 'T-1']);
+  assert.deepEqual([r.already, r.scopeStarted], [true, true]);
+  assert.equal(JSON.parse(read(dir, '.keel/scope.json')).feature, 'booking.cancel');
+  assert.doesNotMatch((await keel(dir, ['check'])).out, /is not open/);
+  // Open already: nothing changes, and no second ticket.start is logged.
+  assert.equal((await out(dir, ['ticket', 'start', 'T-1'])).scopeStarted, undefined);
+  const types = read(dir, '.keel/history.jsonl').trim().split('\n').map((l) => JSON.parse(l).type);
+  assert.deepEqual(types.filter((t) => t === 'ticket.start' || t === 'scope.start'), ['scope.start', 'ticket.start', 'scope.start']);
+});
+
+test('ticket set changes an open ticket: new lines become checks, a removed check leaves it, the last stays', async () => {
+  const dir = await feature();
+  await out(dir, ['ticket', 'add', 'Refund half between 24 and 48 hours', '--feature', 'booking.cancel', '--accept', HALF]);
+  await out(dir, ['ticket', 'start', 'T-1']);
+  const r = await out(dir, ['ticket', 'set', 'T-1', '--accept', 'The half refund is rounded down to the cent', '--title', 'Refund half, rounded down, between 24 and 48 hours']);
+  assert.deepEqual([r.checks, r.added, r.changed], [['booking.cancel#1', 'booking.cancel#2'], ['booking.cancel#2'], ['title', 'checks']]);
+  // A check dropped from the feature mid-ticket is dropped from the ticket too.
+  await out(dir, ['feature', 'set', 'booking.cancel', '--remove-check', '2']);
+  assert.match((await keel(dir, ['check'])).out, /T-1: names check booking\.cancel#2, which does not exist/);
+  assert.deepEqual((await out(dir, ['ticket', 'set', 'T-1', '--remove-check', '#2'])).removed, ['booking.cancel#2']);
+  assert.match((await keel(dir, ['ticket', 'set', 'T-1', '--remove-check', 'booking.cancel#1'])).err, /would name no check/);
+  assert.match((await keel(dir, ['ticket', 'set', 'T-1'])).err, /Nothing to change/);
+  await as('bob@x.io', async () => assert.match((await keel(dir, ['ticket', 'set', 'T-1', '--title', 'Someone else renames it'])).err, /only they change it/));
+  assert.match(read(dir, '.keel/history.jsonl'), /"type":"ticket.set","id":"T-1","changed":\["checks"\],"removed":\["booking.cancel#2"\]/);
+});
+
+test('ticket set: a draft keeps new lines until promoted; waits can be added and removed; closed tickets stay', async () => {
+  const dir = await feature();
+  await out(dir, ['ticket', 'add', 'Maybe show a countdown before pickup']);
+  await out(dir, ['ticket', 'set', 'T-1', '--accept', 'The booking page shows the hours left before pickup']);
+  assert.deepEqual(JSON.parse((await keel(dir, ['ticket', 'show', 'T-1'])).out).accept, ['The booking page shows the hours left before pickup']);
+  assert.deepEqual((await out(dir, ['ticket', 'promote', 'T-1', '--feature', 'booking.cancel'])).checks, ['booking.cancel#1']);
+  await out(dir, ['ticket', 'add', 'Refund half between 24 and 48 hours', '--feature', 'booking.cancel', '--accept', HALF]);
+  assert.match((await keel(dir, ['ticket', 'set', 'T-1', '--after', 'T-1'])).err, /cannot wait on itself/);
+  await out(dir, ['ticket', 'set', 'T-1', '--after', 'T-2']);
+  assert.deepEqual(JSON.parse((await keel(dir, ['ticket', 'show', 'T-1'])).out).blockedBy, ['T-2']);
+  await out(dir, ['ticket', 'set', 'T-1', '--remove-after', 'T-2']);
+  assert.deepEqual(JSON.parse((await keel(dir, ['ticket', 'show', 'T-1'])).out).blockedBy, []);
+  await out(dir, ['ticket', 'drop', 'T-2', '--reason', 'folded into T-1']);
+  assert.match((await keel(dir, ['ticket', 'set', 'T-2', '--title', 'Back from the dead please'])).err, /only open tickets change/);
+});
+
+test('a feature that takes new files while its scope is open widens that scope too', async () => {
+  const dir = await feature();
+  await out(dir, ['ticket', 'add', 'Refund half between 24 and 48 hours', '--feature', 'booking.cancel', '--accept', HALF]);
+  await out(dir, ['ticket', 'start', 'T-1']);
+  const r = await out(dir, ['feature', 'set', 'booking.cancel', '--files', 'src/refunds/**', '--reason', 'cancel owns the refund rules']);
+  assert.deepEqual(r.scopeAdded, ['src/refunds/**']);
+  assert.deepEqual(JSON.parse(read(dir, '.keel/scope.json')).files, ['src/bookings/**', 'src/refunds/**']);
+  const ev = JSON.stringify({ cwd: dir, tool_name: 'Write', tool_input: { file_path: path.join(dir, 'src/refunds/rules.ts'), content: 'export const x = 1;\n' } });
+  assert.equal((await keel(dir, ['hook', 'guard'], ev)).code, 0);
+  await keel(dir, ['feature', 'add', 'payments.refund', '--title', 'Refund a payment', '--files', 'src/payments/**']);
+  assert.equal((await out(dir, ['feature', 'set', 'payments.refund', '--files', 'src/payouts/**', '--reason', 'payouts too'])).scopeAdded, undefined);
+});
