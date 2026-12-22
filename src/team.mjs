@@ -100,17 +100,25 @@ function mergeNumbered(kind, base, ours, theirs) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const ourClosed = ours.closed ?? [];
   const ourCloseKeys = new Set(ourClosed.map(k));
+  // The number each item has on this branch: an earlier merge may have renumbered what they added.
+  const ourId = new Map([...O, ...ourClosed].map((x) => [k(x), x.id]));
+  // T-n links as this branch numbers them, for items that come from a side numbered another way.
+  const relink = (x, to) => (kind !== 'tickets' ? x : { ...x, ...(to.has(x.from) ? { from: to.get(x.from) } : {}), ...(x.after ? { after: x.after.map((a) => to.get(a) ?? a) } : {}) });
+  const baseToOurs = new Map([...(base[key] ?? []), ...(base.closed ?? [])].filter((x) => ourId.has(k(x))).map((x) => [`T-${x.id}`, `T-${ourId.get(k(x))}`]));
+  // Whether this branch left the item as the base had it. A number, or a link, that only a merge moved is no change.
+  const untouched = (o, b) => same(o, b) || same(o, relink({ ...b, id: o.id }, baseToOurs));
 
   const items = [];
   for (const o of O) {
     if (!B.has(k(o))) { items.push(o); continue; } // new on our side
     const t = T.get(k(o));
     if (!t) continue; // closed or removed on their side
-    items.push(same(o, B.get(k(o))) ? { ...t, id: o.id } : o); // theirs wins only where ours left the base as it was
+    items.push(untouched(o, B.get(k(o))) ? { ...t, id: o.id } : o); // theirs wins only where ours left the base as it was
   }
 
   // Their new items keep their number unless this branch used it; then they move above every used number.
-  const used = new Set([...items.map((x) => x.id), ...ourClosed.map((c) => c.id)]);
+  // An item they closed is still this branch's number, so every number of ours counts as used.
+  const used = new Set(ourId.values());
   // Every number present counts, not only `lastId`: a store merged before 0.13 may have it too low.
   const present = [ours, theirs].flatMap((s) => [...(s[key] ?? []), ...(s.closed ?? [])]).map((x) => x.id);
   let next = Math.max(ours.lastId ?? 0, theirs.lastId ?? 0, ...present);
@@ -137,15 +145,20 @@ function mergeNumbered(kind, base, ours, theirs) {
     const closed = [...ourClosed];
     for (const c of theirs.closed ?? []) {
       if (closed.some((x) => k(x) === k(c))) continue;
-      closed.push(B.has(k(c)) || !c.uid ? c : place(c));
+      // One this branch holds open keeps the number it has here, which an earlier merge may have changed.
+      if (ourId.has(k(c))) closed.push({ ...c, id: ourId.get(k(c)) });
+      // One written before uids may be an item of ours that has one: it keeps its number when no item left here has it.
+      else closed.push(!c.uid && ![...items, ...closed].some((x) => x.id === c.id) ? c : place(c));
     }
     merged.closed = closed.sort((a, b) => a.id - b.id);
   }
-  if (kind === 'tickets' && renumbered.length) {
-    // Their tickets name each other by their old numbers.
-    const to = new Map(renumbered.map((r) => [`T-${r.from}`, `T-${r.to}`]));
+  if (kind === 'tickets') {
+    // Their tickets name each other by their numbers, which differ from the ones here after this merge or an earlier one.
+    const to = new Map([...(theirs.open ?? []), ...(theirs.closed ?? [])]
+      .map((x) => [x.id, ourId.get(k(x)) ?? moved.get(k(x)) ?? x.id])
+      .filter(([a, b]) => a !== b).map(([a, b]) => [`T-${a}`, `T-${b}`]));
     const kept = new Set([...O, ...ourClosed]);
-    const follow = (x) => (kept.has(x) ? x : { ...x, ...(to.has(x.from) ? { from: to.get(x.from) } : {}), ...(x.after ? { after: x.after.map((a) => to.get(a) ?? a) } : {}) });
+    const follow = (x) => (kept.has(x) ? x : relink(x, to));
     merged.open = merged.open.map(follow);
     merged.closed = merged.closed.map(follow);
   }

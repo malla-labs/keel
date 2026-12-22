@@ -68,8 +68,8 @@ export function check(project, { changed = false, strict = false, refresh = true
     for (const p of questionProblems(q, project, { wording: false })) err(`Q-${q.id}`, p);
     if (q.id > store.lastId) err(`Q-${q.id}`, `number is above lastId ${store.lastId}: run \`keel repair\``);
   }
-  const ids = store.open.map((q) => q.id);
-  if (new Set(ids).size !== ids.length) err('.keel/questions.json', 'two open questions share a number');
+  const ids = [...store.open, ...(store.closed ?? [])].map((q) => q.id);
+  if (new Set(ids).size !== ids.length) err('.keel/questions.json', 'two questions share a number');
   if (fs.existsSync(paths.questions) && (!fs.existsSync(paths.openQuestions) || fs.readFileSync(paths.openQuestions, 'utf8') !== renderOpenQuestionsText(project, fs.readFileSync(paths.openQuestions, 'utf8')))) {
     err(rel(paths.openQuestions), 'is out of date with .keel/questions.json: run `keel render`');
   }

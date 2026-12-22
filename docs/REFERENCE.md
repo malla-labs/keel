@@ -303,7 +303,7 @@ Writes a `keel` script in DIR (default `~/.local/bin`) that runs the newest keel
 
 ### `keel repair`
 
-Run it after a merge that had conflicts, or one made by keel 0.12.1 or older. Raises `lastId` to the highest number present in `tickets.json`, `questions.json`, `reviews.json` and `proposals.json`, and prints what it raised. It does nothing when they are right, and logs `store.repair` when it changed something. The merge driver up to 0.12.1 left `lastId` too low when it renumbered closed items; `keel check` then says `number is above lastId`.
+Run it after a merge that had conflicts, or one made by keel 0.12.1 or older. Raises `lastId` to the highest number present in `tickets.json`, `questions.json`, `reviews.json` and `proposals.json`, and prints what it raised. It does nothing when they are right, and logs `store.repair` when it changed something. The merge driver up to 0.12.1 left `lastId` too low when it renumbered closed items; `keel check` then says `number is above lastId`. It does not renumber two items that share a number: `keel check` reports them, and nothing in the store says which one a link means. Make that merge again with a driver that has the fix, or from the other side.
 
 It also corrects a ticket whose `from R-n` names another branch's finding, because the finding was renumbered in the merge (`relinked`). `keel review add` gives a ticket its finding's feature and summary, so only the one finding with both is taken as the right one. A link to a missing finding, or to one of another feature, that this does not settle is listed in `unclear` and not changed. The post-merge hook does the same after a merge without conflicts. Links to renumbered questions are not checked.
 

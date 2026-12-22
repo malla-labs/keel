@@ -358,3 +358,51 @@ test('merge: their tickets keep naming each other after a renumber; ours are lef
   assert.deepEqual(by.e.after, [`T-${by.d.id}`, 'T-1', 'Q-2']);
   assert.equal(by.e.from, `T-${by.d.id}`);
 });
+
+// Develop's T-2 became T-3 on this branch in an earlier merge; the base is develop as it was then.
+const renumberedBefore = () => {
+  const t = (id, uid, more = {}) => ({ id, uid, title: uid, status: 'ready', after: [], ...more });
+  return {
+    t,
+    base: { lastId: 2, open: [t(1, 'a'), t(2, 'theirs')], closed: [] },
+    ours: { lastId: 3, open: [t(1, 'a'), t(2, 'mine'), t(3, 'theirs')], closed: [] },
+  };
+};
+const byUid = (s) => Object.fromEntries([...s.open, ...s.closed].map((x) => [x.uid, x]));
+
+test('merge: an item they closed keeps the number this branch gave it in an earlier merge', async () => {
+  const { mergeStore } = await import('../src/team.mjs');
+  for (const kind of ['tickets', 'questions']) {
+    const { t, base, ours } = renumberedBefore();
+    const theirs = { lastId: 3, open: [t(1, 'a'), t(3, 'new', { after: ['T-2'], from: 'T-2' })], closed: [t(2, 'theirs', { status: 'done' })] };
+    const { merged, renumbered } = mergeStore(kind, base, ours, theirs);
+    const by = byUid(merged);
+    assert.deepEqual([by.a.id, by.mine.id, by.theirs.id, by.new.id], [1, 2, 3, 4], kind);
+    assert.equal(by.theirs.status, 'done', kind);
+    assert.deepEqual(merged.closed.map((x) => x.uid), ['theirs'], kind);
+    assert.equal(merged.lastId, 4, kind);
+    assert.deepEqual(renumbered, [{ from: 3, to: 4 }], kind);
+    if (kind === 'tickets') assert.deepEqual([by.new.after, by.new.from], [['T-3'], 'T-3']);
+  }
+});
+
+test('merge: their change to an item this branch only renumbered is kept', async () => {
+  const { mergeStore } = await import('../src/team.mjs');
+  const { t, base, ours } = renumberedBefore();
+  const theirs = { lastId: 2, open: [t(1, 'a', { after: ['T-2'] }), t(2, 'theirs', { status: 'doing' })], closed: [] };
+  const by = byUid(mergeStore('tickets', base, ours, theirs).merged);
+  assert.deepEqual([by.theirs.id, by.theirs.status], [3, 'doing']);
+  assert.deepEqual(by.a.after, ['T-3']);
+});
+
+test('merge: a closed item without a uid never takes a number this branch uses', async () => {
+  const { mergeStore } = await import('../src/team.mjs');
+  const base = { lastId: 1, open: [], closed: [] };
+  const ours = { lastId: 2, open: [{ id: 2, uid: 'mine' }], closed: [] };
+  const theirs = { lastId: 2, open: [], closed: [{ id: 2 }] };
+  const { merged } = mergeStore('questions', base, ours, theirs);
+  assert.deepEqual([merged.open[0].id, merged.closed[0].id, merged.lastId], [2, 3, 3]);
+  // The same item, closed without its uid: the number is free, so it stays.
+  const held = { lastId: 2, open: [{ id: 2, uid: 'mine' }], closed: [] };
+  assert.deepEqual(mergeStore('questions', held, held, theirs).merged, { lastId: 2, open: [], closed: [{ id: 2 }] });
+});
