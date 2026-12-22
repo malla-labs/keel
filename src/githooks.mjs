@@ -152,6 +152,19 @@ export function mergeSupportStatus(root) {
   return driver ? 'installed' : 'missing';
 }
 
+/**
+ * Whether the merge that called the post-merge hook only moved the branch forward. Git writes the
+ * reflog before the hook and never translates "Fast-forward" there. The parents cannot tell: pulling
+ * one merged pull request looks the same as merging it here. A squash merge adds no reflog entry, so
+ * the last one may be an older pull; it leaves SQUASH_MSG. Without a reflog the answer is no.
+ */
+export function lastMergeWasFastForward(root) {
+  try {
+    if (fs.existsSync(path.resolve(root, git(root, ['rev-parse', '--git-path', 'SQUASH_MSG'])))) return false;
+    return /: Fast-forward$/.test(git(root, ['reflog', '-1', '--format=%gs', 'HEAD']));
+  } catch { return false; }
+}
+
 /** Removes keel's .gitattributes block and its merge drivers from .git/config. */
 export function uninstallMergeSupport(root) {
   const top = git(root, ['rev-parse', '--show-toplevel']);

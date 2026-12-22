@@ -86,6 +86,57 @@ test('observe mode prints but lets the commit through', async () => {
   assert.match(r.stderr, /would block \(observe\)/);
 });
 
+test('post-merge leaves the state file alone on a fast-forward, and rewrites it after a squash or a real merge', async () => {
+  const dir = await repo();
+  const ok = (...args) => {
+    const r = git(dir, ...args);
+    assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stdout}${r.stderr}`);
+    return r.stdout;
+  };
+  await keel(dir, ['githooks', 'install']);
+  ok('add', '-A');
+  ok('commit', '-qm', 'hooks');
+  const main = ok('branch', '--show-current').trim();
+  const old = read(dir, 'docs/STATE.md');
+
+  ok('checkout', '-qb', 'side');
+  write(dir, 'note.txt', 'x\n');
+  ok('add', '-A');
+  ok('commit', '-qm', 'side');
+
+  // A commit whose state file is behind its records, as a pull request can leave it.
+  ok('checkout', '-qb', 'behind', main);
+  await keel(dir, ['feature', 'add', 'booking.cancel', '--title', 'Cancel', '--files', 'src/**']);
+  assert.match(read(dir, 'docs/STATE.md'), /booking\.cancel/);
+  write(dir, 'docs/STATE.md', old);
+  ok('add', '-A');
+  ok('commit', '-qm', 'behind', '--no-verify');
+
+  ok('checkout', '-q', main);
+  ok('merge', '-q', '--ff-only', 'behind');
+  assert.equal(ok('status', '--porcelain'), '');
+  assert.equal(read(dir, 'docs/STATE.md'), old);
+
+  // Nor does a session that changed nothing; once there is a change, the state is refreshed with it.
+  const stop = () => keel(dir, ['hook', 'stop'], JSON.stringify({ cwd: dir }));
+  assert.equal((await stop()).code, 0);
+  assert.equal(ok('status', '--porcelain'), '');
+  write(dir, 'new.txt', 'x\n');
+  await stop();
+  assert.match(read(dir, 'docs/STATE.md'), /booking\.cancel/);
+  fs.rmSync(path.join(dir, 'new.txt'));
+  ok('checkout', '-q', '--', 'docs/STATE.md');
+
+  // The last reflog entry is still the fast-forward's: a squash merge adds none.
+  ok('merge', '-q', '--squash', 'side');
+  assert.match(read(dir, 'docs/STATE.md'), /booking\.cancel/);
+
+  ok('reset', '-q', '--hard', 'HEAD');
+  assert.equal(read(dir, 'docs/STATE.md'), old);
+  ok('merge', '-q', '--no-edit', 'side');
+  assert.match(read(dir, 'docs/STATE.md'), /booking\.cancel/);
+});
+
 test('pre-push runs verify.quick and blocks when it fails', async () => {
   const dir = await repo();
   const f = path.join(dir, '.keel/project.json');

@@ -9,13 +9,13 @@ import { renumberRecord } from './renumber.mjs';
 import { writeCiWorkflow } from './ci.mjs';
 import { addQuestion, answerQuestion, withdrawQuestion, formatQuestion, importQuestions, loadQuestions, markOpenQuestions, renderOpenQuestions } from './questions.mjs';
 import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeatures, setFeature } from './features.mjs';
-import { allowDeps, clearScope, judge, loadScope, pathsOutside, startScope, widenScope } from './scope.mjs';
+import { allowDeps, clearScope, followFeatureFiles, judge, loadScope, pathsOutside, startScope, widenScope } from './scope.mjs';
 import { program, readShell, workFolders } from './shell.mjs';
 import { markReviewed, reviewNeeded } from './reviewgate.mjs';
 import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
 import { brief, markState, renderState, writeSummary } from './state.mjs';
 import { scan } from './scan.mjs';
-import { addFeatureTrailer, addTrailer, hooksStatus, installHooks, installMergeSupport, mergeSupportStatus, uninstallHooks, uninstallMergeSupport } from './githooks.mjs';
+import { addFeatureTrailer, addTrailer, hooksStatus, installHooks, installMergeSupport, lastMergeWasFastForward, mergeSupportStatus, uninstallHooks, uninstallMergeSupport } from './githooks.mjs';
 import { runMergeDriver } from './team.mjs';
 import { runTextMergeDriver } from './textmerge.mjs';
 import { execSync } from 'node:child_process';
@@ -24,7 +24,7 @@ import { init } from './init.mjs';
 import { coverage, fingerprint, logEvent, markVerified } from './proof.mjs';
 import { formatView, projectView } from './view.mjs';
 import { addFinding, formatFinding, loadReviews, openFindings, resolveFinding } from './reviews.mjs';
-import { addTicket, blockers, doneTicket, myDoing, pendingChecks, dropForAnswered, dropTicket, formatTicket, getTicket, loadTickets, migrateWork, promoteTicket, rankTicket, startTicket, stopTicket, ticketsForSupersede } from './tickets.mjs';
+import { addTicket, blockers, doneTicket, myDoing, pendingChecks, setTicket, dropForAnswered, dropTicket, formatTicket, getTicket, loadTickets, migrateWork, promoteTicket, rankTicket, startTicket, stopTicket, ticketsForSupersede } from './tickets.mjs';
 import { formatVerify, runVerify, verifyRecord } from './verify.mjs';
 import { architecturePath, formatModules, loadArchitecture, renderArchitecture, setModule } from './architecture.mjs';
 
@@ -68,7 +68,8 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel ticket add <TITLE> [--kind task|bug|debt] [--feature F] [--accept TEXT ...] [--check F#N ...]
                   [--from Q-n|R-n|T-n|ID] [--after T-n|Q-n ...] [--draft]   (ready with a feature and its proof, else a draft)
   keel ticket promote <T-n> [--kind K] [--feature F] [--title T] [--accept TEXT ...] [--check F#N ...]   (draft → ready)
-  keel ticket start <T-n> [--take] | stop <T-n> | done <T-n>   (done is refused until its checks are tested and verified)
+  keel ticket set <T-n> [--title T] [--accept TEXT ...] [--check F#N ...] [--remove-check F#N ...] [--after REF ...] [--remove-after REF ...]
+  keel ticket start <T-n> [--take] | stop <T-n> | done <T-n>   (start reopens your ticket's scope; done needs its checks tested and verified)
   keel ticket drop <T-n> --reason WHY [--by OWNER]   (a ticket from an owner's answer is the owner's to drop)
   keel ticket rank <T-n> <N|none>   (the order of work: the owner's, usually through a proposal)
   keel ticket list [--feature F] [--status S] [--all] [--json] | show <T-n>
@@ -284,7 +285,12 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
           const before = loadFeatures(project)[id]?.status;
           r = setFeature(project, id, { ...o, proof: (fid, f) => [...builtProblems(project, fid, f, { coverage, fingerprint }), ...findingProblems(project, fid)] });
           if (o.status && before !== r.status) logEvent(project, 'feature.status', { feature: id, from: before, to: r.status });
-          if (r.filesAdded) logEvent(project, 'feature.files', { feature: id, added: r.filesAdded, ...(o.reason ? { reason: o.reason } : {}) });
+          if (r.filesAdded) {
+            logEvent(project, 'feature.files', { feature: id, added: r.filesAdded, ...(o.reason ? { reason: o.reason } : {}) });
+            // The feature owns them from now on, so its open scope does too.
+            const scoped = followFeatureFiles(project, id, r.filesAdded);
+            if (scoped.length) r.scopeAdded = scoped;
+          }
         } else if (sub === 'verified' && opts.stale) {
           if (id) fail('--stale verifies every stale feature; do not name one.');
           const result = check(project);
@@ -371,7 +377,7 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         break;
       }
       case 'ticket': {
-        const many = ['accept', 'check', 'after'];
+        const many = ['accept', 'check', 'after', 'removeCheck', 'removeAfter'];
         const o = Object.fromEntries(Object.entries(opts).map(([k, v]) => [k, many.includes(k) ? v : one(v, k)]));
         let r;
         if (sub === 'add') {
@@ -381,6 +387,10 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         } else if (sub === 'promote') {
           r = promoteTicket(project, rest[0], o);
           logEvent(project, 'ticket.promote', { id: r.id, checks: r.checks });
+          for (const ref of r.added ?? []) logEvent(project, 'feature.check', { feature: ref.split('#')[0], ref, ticket: r.id });
+        } else if (sub === 'set') {
+          r = setTicket(project, rest[0], o);
+          logEvent(project, 'ticket.set', { id: r.id, changed: r.changed, ...(r.removed ? { removed: r.removed } : {}) });
           for (const ref of r.added ?? []) logEvent(project, 'feature.check', { feature: ref.split('#')[0], ref, ticket: r.id });
         } else if (sub === 'start') {
           r = startTicket(project, rest[0], { take: Boolean(opts.take), startScope, loadScope });
@@ -670,7 +680,8 @@ async function hook(kind, io) {
     if (event.stop_hook_active) return 0;
     const { cfg } = project;
     if (cfg.mode === 'light' || cfg.gate === 'off') return 0;
-    const r = check(project, { changed: true });
+    // With nothing changed in the work tree, a refreshed state file would be the only change of a session that made none.
+    const r = check(project, { changed: true, refresh: gitChanged(project.root)?.length !== 0 });
     // What the guard could not see: keel's files written by a script, and files changed outside the scope.
     for (const f of tamperedFiles(project)) r.errors.push({ where: f, message: 'was changed outside the keel CLI (by a script or a hand edit). Put it back (`git checkout -- <file>` or the last `keel` result) and make the change with a `keel` command' });
     const scope = loadScope(project);
@@ -712,9 +723,11 @@ function gitHook(kind, arg, io, extra = []) {
   if (kind === 'post-merge') {
     // Generated files kept "ours" during the merge are rewritten from the merged records.
     renderOpenQuestions(project);
-    renderState(project);
+    // The state also follows the code (a verification goes stale), so any pull can put it behind. A fast-forward
+    // merged nothing: rewriting it would only leave a change the person who pulled did not make.
+    if (!lastMergeWasFastForward(root)) renderState(project);
     if (Object.keys(loadArchitecture(project).modules).length) renderArchitecture(project);
-    const dup = check(project).errors.filter((e) => /is also used by/.test(e.message));
+    const dup = check(project, { refresh: false }).errors.filter((e) => /is also used by/.test(e.message));
     for (const d of dup) io.err(`keel post-merge: ${d.where}: ${d.message}. Renumber the record that came from the merged branch: \`keel decision renumber <its file> --refs "<globs of files citing it>"\`.`);
     return 0;
   }

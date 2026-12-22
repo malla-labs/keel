@@ -26,9 +26,10 @@ const CASE_RES = [
 
 /**
  * Checks the whole project. With `changed`, code and tests are checked only in files git reports as changed.
+ * With `refresh` false the state block is left as it is.
  * Returns { errors: [{where, message}], warnings: [...] }.
  */
-export function check(project, { changed = false, strict = false } = {}) {
+export function check(project, { changed = false, strict = false, refresh = true } = {}) {
   const { cfg, paths, root } = project;
   const errors = [];
   const warnings = [];
@@ -92,7 +93,7 @@ export function check(project, { changed = false, strict = false } = {}) {
   if (fs.existsSync(paths.state)) {
     const text = fs.readFileSync(paths.state, 'utf8');
     if (text.includes('<!-- keel:state -->')) {
-      const next = renderStateText(project, text);
+      const next = refresh ? renderStateText(project, text) : text;
       if (next !== text) { fs.writeFileSync(paths.state, next); refreshed = true; }
     } else warn(rel(paths.state), 'has no keel block, so keel never updates it: run `keel state mark [--after HEADING]` to add one (the rest of the file stays yours)');
   }
