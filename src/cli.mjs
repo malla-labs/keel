@@ -12,6 +12,7 @@ import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeature
 import { allowDeps, clearScope, followFeatureFiles, judge, loadScope, pathsOutside, startScope, widenScope } from './scope.mjs';
 import { program, readShell, workFolders } from './shell.mjs';
 import { markReviewed, reviewNeeded } from './reviewgate.mjs';
+import { asksHelp, checkOptions, usage } from './usage.mjs';
 import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
 import { brief, markState, renderState, writeSummary } from './state.mjs';
 import { scan } from './scan.mjs';
@@ -138,14 +139,21 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
     proposed = cut === -1 ? [] : argv.slice(cut + 1);
     if (cut !== -1) argv = argv.slice(0, cut);
   }
+  // Asking for help never runs the command. `keel hook` takes what git and Claude Code pass it, as it is.
+  const hooked = argv[0] === 'hook' && !asksHelp(argv.slice(1, 2));
+  if (!hooked) {
+    const asked = [argv, proposed ?? []].find(asksHelp);
+    if (asked) { io.out(usage(HELP, ...parseArgs(asked.filter((a) => a !== '--help' && a !== '-h')).pos.slice(0, 2))); return 0; }
+  }
   const { pos, opts } = parseArgs(argv);
   const [cmd, sub, ...rest] = pos;
   const json = (v) => io.out(JSON.stringify(v, null, 2));
   try {
+    if (!hooked) for (const args of [{ pos, opts }, parseArgs(proposed ?? [])]) checkOptions(HELP, args);
     switch (cmd) {
       case undefined:
       case 'help':
-        io.out(HELP);
+        io.out(sub ? usage(HELP, sub, rest[0]) : HELP);
         return 0;
       case 'version':
         io.out(version());
@@ -540,8 +548,8 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
         io.out(brief(project));
         return 0;
     }
-    const usage = HELP.split('\n').filter((l) => l.startsWith(`  keel ${cmd} `) || l.startsWith(`  keel ${cmd}\t`));
-    if (usage.length) fail(sub ? `Unknown command: keel ${cmd} ${sub}` : `keel ${cmd} needs a subcommand.`, usage.map((l) => l.trim()).join('\n'));
+    const lines = usage(HELP, cmd);
+    if (lines !== HELP) fail(sub ? `Unknown command: keel ${cmd} ${sub}` : `keel ${cmd} needs a subcommand.`, lines);
     fail(`Unknown command: ${[cmd, sub].filter(Boolean).join(' ')}`, 'Run `keel help`.');
   } catch (e) {
     if (e instanceof KeelError) {

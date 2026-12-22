@@ -61,6 +61,8 @@ Run `keel help` for the summary. All commands work from any folder inside the pr
 
 Options take a value as the next argument or with `=` (`--area=S`). A repeated option becomes a list (only `--option` accepts that). Results print as JSON on stdout; errors print `keel: <message>` and a hint on stderr with exit code 1.
 
+`--help` or `-h` anywhere prints the command's usage and does nothing else (`keel decision renumber --help`, also `keel help decision renumber`). An option the command does not take is refused before anything is written. A value that starts with `--` is written with `=`: `--title='--force is refused'`.
+
 ### `keel version` (or `--version`, `-v`)
 
 Prints the installed keel version. The session brief's first line shows it too (`keel 0.11.1 · <project> · …`).
