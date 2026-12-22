@@ -53,7 +53,7 @@ const OPTIONS = {
   adopted: '',
   propose: 'reason', proposals: '', apply: '',
   reject: 'reason',
-  config: '', render: '', brief: '',
+  config: '', repair: '', render: '', brief: '',
 };
 
 const kebab = (key) => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);

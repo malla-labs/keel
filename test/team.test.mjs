@@ -229,3 +229,53 @@ test('the stop gate catches keel files written by a script and changes outside t
   await keel(dir, ['feature', 'set', 'pay.charge', '--title', 'Charges again']);
   assert.equal((await stop()).code, 0, 'a CLI write after it is the known content again');
 });
+
+test('merge: lastId covers closed items it renumbered, for tickets and for questions', async () => {
+  const { mergeStore } = await import('../src/team.mjs');
+  const x = (id, uid) => ({ id, uid });
+  for (const kind of ['tickets', 'questions']) {
+    const base = { lastId: 1, open: [], closed: [x(1, 'a')] };
+    const ours = { lastId: 3, open: [], closed: [x(1, 'a'), x(2, 'b'), x(3, 'c')] };
+    const theirs = { lastId: 3, open: [], closed: [x(1, 'a'), x(2, 'd'), x(3, 'e')] };
+    const { merged, renumbered } = mergeStore(kind, base, ours, theirs);
+    assert.deepEqual(merged.closed.map((c) => [c.id, c.uid]), [[1, 'a'], [2, 'b'], [3, 'c'], [4, 'd'], [5, 'e']], kind);
+    assert.equal(merged.lastId, 5, kind);
+    assert.deepEqual(renumbered, [{ from: 2, to: 4 }, { from: 3, to: 5 }], kind);
+  }
+});
+
+test('merge: a side whose lastId is already too low never makes two items share a number', async () => {
+  const { mergeStore } = await import('../src/team.mjs');
+  const x = (id, uid) => ({ id, uid });
+  const base = { lastId: 1, open: [x(1, 'a')], closed: [] };
+  const ours = { lastId: 2, open: [x(1, 'a'), x(2, 'b')], closed: [] };
+  const theirs = { lastId: 2, open: [x(1, 'a'), x(3, 'd')], closed: [x(2, 'c')] };
+  const { merged } = mergeStore('tickets', base, ours, theirs);
+  const ids = [...merged.open, ...merged.closed].map((i) => i.id).sort();
+  assert.deepEqual(ids, [1, 2, 3, 4]);
+  assert.equal(merged.lastId, 4);
+});
+
+test('repair raises lastId to the highest number present and changes nothing else', async () => {
+  const dir = await project();
+  const { write } = await import('./helpers.mjs');
+  await keel(dir, ['ticket', 'add', 'Refund the card once']);
+  await keel(dir, ['ticket', 'add', 'Charge the card once']);
+  await keel(dir, ['ticket', 'drop', 'T-2', '--reason', 'not needed']);
+  const right = read(dir, '.keel/tickets.json');
+  const history = read(dir, '.keel/history.jsonl');
+  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [] });
+  assert.equal(read(dir, '.keel/tickets.json'), right);
+  assert.equal(read(dir, '.keel/history.jsonl'), history);
+
+  write(dir, '.keel/tickets.json', right.replace('"lastId": 2', '"lastId": 1'));
+  assert.match((await keel(dir, ['check'])).out, /T-2: number is above lastId 1: run `keel repair`/);
+  const guard = await keel(dir, ['hook', 'guard'], JSON.stringify({ cwd: dir, tool_name: 'Bash', tool_input: { command: '/some/where/bin/keel repair' } }));
+  assert.equal(guard.code, 0, guard.err);
+  assert.deepEqual(JSON.parse((await keel(dir, ['repair'])).out), { raised: [{ store: 'tickets', from: 1, to: 2 }] });
+  assert.equal(read(dir, '.keel/tickets.json'), right);
+  const event = JSON.parse(read(dir, '.keel/history.jsonl').trim().split('\n').at(-1));
+  assert.deepEqual([event.type, event.raised], ['store.repair', [{ store: 'tickets', from: 1, to: 2 }]]);
+  assert.doesNotMatch((await keel(dir, ['check'])).out, /above lastId/);
+  assert.equal(JSON.parse((await keel(dir, ['ticket', 'add', 'Refund half of it'])).out).id, 'T-3');
+});

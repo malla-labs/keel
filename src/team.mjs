@@ -111,7 +111,9 @@ function mergeNumbered(kind, base, ours, theirs) {
 
   // Their new items keep their number unless this branch used it; then they move above every used number.
   const used = new Set([...items.map((x) => x.id), ...ourClosed.map((c) => c.id)]);
-  let next = Math.max(ours.lastId ?? 0, theirs.lastId ?? 0, ...used);
+  // Every number present counts, not only `lastId`: a store merged before 0.13 may have it too low.
+  const present = [ours, theirs].flatMap((s) => [...(s[key] ?? []), ...(s.closed ?? [])]).map((x) => x.id);
+  let next = Math.max(ours.lastId ?? 0, theirs.lastId ?? 0, ...present);
   const renumbered = [];
   const moved = new Map();
   const place = (x) => {
@@ -128,7 +130,7 @@ function mergeNumbered(kind, base, ours, theirs) {
     if (B.has(k(t)) || ourCloseKeys.has(k(t)) || items.some((x) => k(x) === k(t))) continue;
     items.push(place(t));
   }
-  const merged = { ...ours, lastId: Math.max(next, ours.lastId ?? 0, theirs.lastId ?? 0), [key]: items.sort((a, b) => a.id - b.id) };
+  const merged = { ...ours, lastId: next, [key]: items.sort((a, b) => a.id - b.id) };
   // What each branch's review read. A file both reviewed is changed by the merge, so either record asks again.
   if (kind === 'reviews' && (ours.reviewed || theirs.reviewed)) merged.reviewed = { ...theirs.reviewed, ...ours.reviewed };
   if (kind === 'questions' || kind === 'tickets') {
@@ -139,6 +141,7 @@ function mergeNumbered(kind, base, ours, theirs) {
     }
     merged.closed = closed.sort((a, b) => a.id - b.id);
   }
+  merged.lastId = next; // after the closed items: they may have been renumbered too
   return { merged, renumbered };
 }
 

@@ -71,7 +71,7 @@ Next up: T-3 Refund nothing under 24 hours (booking.cancel)
 
 ## How it is tested
 
-- **Unit tests** (`npm test`): 143 tests, one per guarantee the CLI makes.
+- **Unit tests** (`npm test`): 146 tests, one per guarantee the CLI makes.
 - **Scenario evals** (`node evals/run.mjs`): 15 scenarios run as real headless Claude Code sessions and graded with code (files, git and `keel check`), not by a model. Each scenario passes 3 runs out of 3: recording a rule, a conflicting rule, asking and answering questions, building a feature, widening a scope, adding a dependency, reviewing planted bugs, adopting a project, committing through the git hooks, registering a new project from a brief, fixing a bug, a flaky test, an idea mentioned mid-ticket that must become a ticket instead of code, and a request that conflicts with an accepted rule.
 
 ```bash

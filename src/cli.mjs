@@ -12,6 +12,7 @@ import { addCheck, addFeature, builtProblems, getFeature, linkCheck, loadFeature
 import { allowDeps, clearScope, followFeatureFiles, judge, loadScope, pathsOutside, startScope, widenScope } from './scope.mjs';
 import { program, readShell, workFolders } from './shell.mjs';
 import { markReviewed, reviewNeeded } from './reviewgate.mjs';
+import { repairLastIds } from './repair.mjs';
 import { asksHelp, checkOptions, usage } from './usage.mjs';
 import { baseline, baselineStatus, check, shrinkBaseline, suggestCovers } from './check.mjs';
 import { brief, markState, renderState, writeSummary } from './state.mjs';
@@ -93,6 +94,7 @@ const HELP = `keel: decisions, questions, features and guards for a project.
   keel apply <p-n> | reject <p-n> --reason WHY   (the owner, from their own terminal; Claude's guard refuses these)
   keel config show [KEY] | set KEY VALUE   (.keel/project.json; set is the owner's, usually through a proposal)
   keel state mark [--after HEADING]   (adopt a hand-written state file: keel adds and owns only its marked block)
+  keel repair                     (raise a store's lastId to its highest number, when an old merge left it too low)
   keel render
   keel brief
   keel hook guard|brief|prompt|stop      (for Claude Code hooks; reads the event on stdin)
@@ -178,6 +180,13 @@ export async function main(argv, io = { out: (s) => process.stdout.write(s + '\n
       }
     }
     const project = loadProject();
+    if (cmd === 'repair') {
+      // Before anything else that could number an item from a `lastId` that is too low.
+      const raised = repairLastIds(project);
+      if (raised.length) logEvent(project, 'store.repair', { raised });
+      json({ raised });
+      return 0;
+    }
     // keel before 0.12 kept work from answers on each feature: it becomes draft tickets, once.
     const migrated = migrateWork(project);
     if (migrated.length) { logEvent(project, 'ticket.migrate', { tickets: migrated }); io.err(`keel: the features' work lists became draft tickets ${migrated.join(', ')}. Promote each with \`keel ticket promote\`.`); renderState(project); }

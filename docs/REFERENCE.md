@@ -248,7 +248,7 @@ With FEATURE it lists the feature's checks without a test and its blocked ticket
 
 ### History log
 
-`.keel/history.jsonl`, one JSON event per line, written by the CLI only: `decision.new`, `decision.accept`, `question.add`, `question.answer`, `question.withdraw`, `feature.add`, `feature.check`, `feature.status` (with `from` and `to`), `feature.verified` (with `evidence`, or `stale: true`), `feature.link`, `feature.files`, `review.finding`, `review.resolve`, `review.done`, `module.add`, `module.set`, `decision.renumber`, `summary.set`, `adopt.done`, `githooks.install`, `scope.start`, `scope.widen` (with the reason), `scope.deps`, `scope.clear`, `question.import`, `proposal.add`, `proposal.apply`, `proposal.reject`, `config.set`, `baseline.shrink`, `ticket.add`, `ticket.promote`, `ticket.set`, `ticket.start`, `ticket.stop`, `ticket.done`, `ticket.drop`, `ticket.rank`, `ticket.migrate`. A check added from a ticket's acceptance line is a `feature.check` with the ticket's id. Each has `at` (ISO time) and the ids involved.
+`.keel/history.jsonl`, one JSON event per line, written by the CLI only: `decision.new`, `decision.accept`, `question.add`, `question.answer`, `question.withdraw`, `feature.add`, `feature.check`, `feature.status` (with `from` and `to`), `feature.verified` (with `evidence`, or `stale: true`), `feature.link`, `feature.files`, `review.finding`, `review.resolve`, `review.done`, `module.add`, `module.set`, `decision.renumber`, `summary.set`, `adopt.done`, `githooks.install`, `scope.start`, `scope.widen` (with the reason), `scope.deps`, `scope.clear`, `question.import`, `proposal.add`, `proposal.apply`, `proposal.reject`, `config.set`, `baseline.shrink`, `store.repair` (with what it raised), `ticket.add`, `ticket.promote`, `ticket.set`, `ticket.start`, `ticket.stop`, `ticket.done`, `ticket.drop`, `ticket.rank`, `ticket.migrate`. A check added from a ticket's acceptance line is a `feature.check` with the ticket's id. Each has `at` (ISO time) and the ids involved.
 
 ### `keel scope …`
 
@@ -300,6 +300,10 @@ Claude's guard refuses `keel apply`, `keel reject`, `keel config set` and `keel 
 ### `keel path install [--dir DIR]`
 
 Writes a `keel` script in DIR (default `~/.local/bin`) that runs the newest keel the plugin installed, so the command survives plugin updates. Says how to add DIR to PATH when it is not there.
+
+### `keel repair`
+
+Raises `lastId` to the highest number present in `tickets.json`, `questions.json`, `reviews.json` and `proposals.json`, and prints what it raised. It changes nothing else, does nothing when they are right, and logs `store.repair` when it raised one. The merge driver up to 0.12.1 left `lastId` too low when it renumbered closed items; `keel check` then says `number is above lastId`.
 
 ### `keel render`, `keel brief`
 

@@ -65,7 +65,7 @@ export function check(project, { changed = false, strict = false, refresh = true
   const store = loadQuestions(project);
   for (const q of store.open) {
     for (const p of questionProblems(q, project, { wording: false })) err(`Q-${q.id}`, p);
-    if (q.id > store.lastId) err(`Q-${q.id}`, `number is above lastId ${store.lastId}`);
+    if (q.id > store.lastId) err(`Q-${q.id}`, `number is above lastId ${store.lastId}: run \`keel repair\``);
   }
   const ids = store.open.map((q) => q.id);
   if (new Set(ids).size !== ids.length) err('.keel/questions.json', 'two open questions share a number');

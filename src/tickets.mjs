@@ -473,7 +473,7 @@ export function ticketProblems(project, { scope, cov } = {}) {
   for (const t of [...store.open, ...store.closed]) {
     if (seen.has(t.id)) errors.push({ where: where(t), message: 'two tickets share this number' });
     seen.add(t.id);
-    if (t.id > store.lastId) errors.push({ where: where(t), message: `number is above lastId ${store.lastId}` });
+    if (t.id > store.lastId) errors.push({ where: where(t), message: `number is above lastId ${store.lastId}: run \`keel repair\`` });
     if (!KINDS.includes(t.kind)) errors.push({ where: where(t), message: `kind "${t.kind}" is not one of ${KINDS.join(', ')}` });
     if (!TICKET_STATUSES.includes(t.status)) errors.push({ where: where(t), message: `status "${t.status}" is not one of ${TICKET_STATUSES.join(', ')}` });
     const open = OPEN.includes(t.status);
